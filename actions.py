@@ -3,7 +3,7 @@ import cv2
 import random
 import time
 
-from adb import safe_device_tap, safe_device_scroll, device_capture_screen
+from adb import device_tap, safe_device_tap, safe_device_scroll, device_capture_screen
 from config import (
     ACCEPT_ALL_LIVES_RECEIVED_AND_SENT_BUTTON,
     ACCEPT_CONGRATULATIONS_BUTTON,
@@ -87,48 +87,96 @@ def play_game():
 def purchase_fast_start():
     print("🛒 Purchasing Fast Start...")
     safe_device_tap(FAST_START_ITEM[0], FAST_START_ITEM[1])
-    time.sleep(random.uniform(0.35, 0.6))
-    safe_device_tap(PURCHASE_BUTTON[0], PURCHASE_BUTTON[1])
     time.sleep(random.uniform(0.5, 0.8))
+    safe_device_tap(PURCHASE_BUTTON[0], PURCHASE_BUTTON[1])
+    time.sleep(random.uniform(0.8, 1.3))
 
 
 def purchase_cookie_relay():
     print("🛒 Purchasing Cookie Relay...")
     safe_device_tap(COOKIE_RELAY_ITEM[0], COOKIE_RELAY_ITEM[1])
-    time.sleep(random.uniform(0.35, 0.6))
-    safe_device_tap(PURCHASE_BUTTON[0], PURCHASE_BUTTON[1])
     time.sleep(random.uniform(0.5, 0.8))
+    safe_device_tap(PURCHASE_BUTTON[0], PURCHASE_BUTTON[1])
+    time.sleep(random.uniform(1.0, 1.5))
 
 
 def purchase_random_boost():
     print("🛒 Purchasing Random Boost...")
     safe_device_tap(RANDOM_BOOST_ITEM[0], RANDOM_BOOST_ITEM[1])
-    time.sleep(random.uniform(0.35, 0.6))
+    time.sleep(random.uniform(0.5, 0.8))
     safe_device_tap(PURCHASE_BUTTON[0], PURCHASE_BUTTON[1])
-    time.sleep(random.uniform(0.5, 0.8))
+    time.sleep(random.uniform(1.0, 1.5))
 
 
-def purchase_desired_random_boost(desired_template, desired_name):
+BOOST_SELECTION_POSITIONS = {
+    'Double Coins': (284, 175),
+    '+15% Score Bonus': (667, 175),
+    '-15% HP Drain': (284, 225),
+    'Revive Once with 80 HP': (667, 225),
+    '70% Crush Chance': (284, 275),
+    '+17% Base Speed': (667, 275),
+    'Gold Coin Magic': (284, 324),
+    '-30% Collision Damage': (667, 324),
+    '+20% HP from Potions': (284, 373),
+    'Magnetic Aura': (667, 373),
+    '2 Pit Lifts': (284, 422),
+}
+
+
+def selected_boosts(screen):
+    if screen is None or screen.shape != (720, 1280, 3):
+        return None
+    if not detect_templates(screen, ('BOOST_SELECTION_TITLE.png',), (480, 90, 805, 150)):
+        return None
+    selected = set()
+    for name, (x, y) in BOOST_SELECTION_POSITIONS.items():
+        checkbox = screen[y - 18:y + 18, x - 18:x + 21]
+        hsv = cv2.cvtColor(checkbox, cv2.COLOR_BGR2HSV)
+        if cv2.countNonZero(cv2.inRange(hsv, (38, 85, 115), (90, 255, 255))) >= 65:
+            selected.add(name)
+    return selected
+
+
+def purchase_desired_random_boost(desired_template, desired_name, *, wait=time.sleep, timeout=30):
+    if desired_name not in BOOST_SELECTION_POSITIONS:
+        raise ValueError(f'Unknown desired boost: {desired_name}')
+
     print("🛒 Purchasing Desired Random Boost...")
-    safe_device_tap(RANDOM_BOOST_ITEM[0], RANDOM_BOOST_ITEM[1])
-    time.sleep(random.uniform(0.35, 0.6))
-    safe_device_tap(MULTI_PURCHASE_BUTTON[0], MULTI_PURCHASE_BUTTON[1])
-    time.sleep(random.uniform(0.5, 0.8))
-    safe_device_tap(MULTI_BUY_BUTTON[0], MULTI_BUY_BUTTON[1])
-    time.sleep(random.uniform(0.35, 0.6))
-    print(f"🔍 Waiting for desired boost to be detected: {desired_name}...")
-    timeout = 30
-    start_time = time.time()
-    while True:
-        if time.time() - start_time > timeout:
-            print(f"⏰ Timeout: Could not detect desired boost '{desired_name}' within {timeout} seconds.")
-            print("⚠️ Skipping Desired Random Boost. Please verify your in-game boost config is correct.")
-            return
-        screen = device_capture_screen()
-        if detect_templates(screen, desired_template, RANDOM_BOOST_REGION):
-            print(f"✅ Desired Boost detected: {desired_name}!")
+    device_tap(*RANDOM_BOOST_ITEM)
+    wait(0.6)
+    device_tap(*MULTI_PURCHASE_BUTTON)
+    wait(0.2)
+    for _ in range(10):
+        selection = selected_boosts(device_capture_screen())
+        if selection is not None:
             break
-        time.sleep(0.5)
+        wait(0.2)
+    else:
+        raise RuntimeError('Boost selection screen not found. Multi-Buy was not pressed.')
+
+    if selection != {desired_name}:
+        if desired_name not in selection:
+            device_tap(*BOOST_SELECTION_POSITIONS[desired_name])
+        for name in sorted(selection - {desired_name}):
+            device_tap(*BOOST_SELECTION_POSITIONS[name])
+        wait(0.2)
+        for _ in range(6):
+            if selected_boosts(device_capture_screen()) == {desired_name}:
+                break
+            wait(0.2)
+        else:
+            raise RuntimeError(f'Could not confirm {desired_name} as the only checked boost. Multi-Buy was not pressed.')
+
+    print(f'✅ Boost Confirmed: {desired_name}')
+    device_tap(*MULTI_BUY_BUTTON)
+    deadline = time.monotonic() + timeout
+    print(f"🔍 Waiting for desired boost to be detected: {desired_name}...")
+    while time.monotonic() < deadline:
+        wait(0.35)
+        if detect_templates(device_capture_screen(), desired_template, RANDOM_BOOST_REGION):
+            print(f"✅ Desired Boost detected: {desired_name}!")
+            return
+    raise RuntimeError(f'Boost purchase timed out. Could not confirm {desired_name} before starting the round.')
 
 
 def using_fast_start():
@@ -313,7 +361,8 @@ def handle_send_friend_life(on_progress=None, *, until_exhausted=False, wait=Non
             if top_scroll >= LIVES_MAX_TOP_SCROLLS or time.monotonic() >= deadline:
                 print("⚠️ Friend leaderboard top search limit reached. Skipping heart sending.")
                 return False
-            print("🔄 Scrolling up to find Send Friend Life...")
+            if top_scroll == 0:
+                print("🔍 Looking for Start of Friends List")
             safe_device_scroll(*LEADERBOARD_BOTTOM_POSITION,
                                direction='down', distance=300, duration=150)
             wait(random.uniform(0.8, 1.4))
@@ -324,6 +373,7 @@ def handle_send_friend_life(on_progress=None, *, until_exhausted=False, wait=Non
     stalled = 0
     before_scroll = None
     bottom_seen = False
+    looking_for_hearts = False
     while True:
         if deadline is not None and (time.monotonic() >= deadline or down_scroll_count >= LIVES_MAX_DOWN_SCROLLS):
             print("⚠️ Heart sending time/scroll limit reached. Returning to the main loop.")
@@ -341,112 +391,62 @@ def handle_send_friend_life(on_progress=None, *, until_exhausted=False, wait=Non
         send_life_button_coords = detect_templates(screen, FRIEND_SEND_LIFE_TEMPLATE, FRIEND_SEND_LIFE_REGION)
         if at_bottom and not send_life_button_coords:
             if bottom_seen or not until_exhausted:
-                print("✅ Bottom of Friend Leaderboard verified. No send buttons remain.")
+                print("✅ No More Hearts to Send")
                 return True
             bottom_seen = True
             wait(0.5)
             continue
         bottom_seen = False
         if send_life_button_coords:
+            looking_for_hearts = False
             no_button_scroll_count = 0
             stalled = 0
             before_scroll = None
+            send_life_button_coords = sorted(send_life_button_coords, key=lambda b: b[1])
             for x, y, w, h in send_life_button_coords:
                 if deadline is not None and time.monotonic() >= deadline:
                     print("⚠️ Heart sending time limit reached.")
                     return False
-                print("💌 Sending life to friend...")
                 safe_device_tap(x + w // 2, y + h // 2)
-                wait(random.uniform(0.8, 1.4))
-                confirm_position = CONFIRM_SEND_LIFE_BUTTON
+                wait(random.uniform(0.7, 1.1))
                 confirm_screen = device_capture_screen()
                 if popups.dismiss_popup(confirm_screen, friend_only=True):
                     wait(0.5)
                     break
-                if on_progress:
-                    matches = detect_templates(confirm_screen, CONFIRM_SEND_LIFE_TEMPLATE, CONFIRM_SEND_LIFE_REGION)
-                    if not matches:
-                        print('⚠️ Heart confirmation dialog was not recognized.')
-                        return False
-                    cx, cy, cw, ch = matches[0]
-                    confirm_position = (cx + cw // 2, cy + ch // 2)
-                print("💌 Confirming send life...")
-                safe_device_tap(*confirm_position)
-                wait(random.uniform(0.8, 1.4))
-                if on_progress:
-                    close_x, close_y = CLOSE_SEND_LIFE_DIALOG_BUTTON
-                    for _ in range(6):
-                        returned = device_capture_screen()
-                        if popups.dismiss_popup(returned, friend_only=True):
-                            wait(0.5)
-                            continue
-                        if heart_send_confirmed(screen, returned, (x, y, w, h)):
-                            break
-                        matches = detect_templates(returned, CONFIRM_SEND_LIFE_TEMPLATE, (480, 380, 950, 540))
-                        for cx, cy, cw, ch in matches:
-                            if abs(cx + cw // 2 - close_x) <= 32 and abs(cy + ch // 2 - close_y) <= 23:
-                                safe_device_tap(cx + cw // 2, cy + ch // 2)
-                        wait(0.5)
-                    else:
-                        print('⚠️ Heart send could not be verified.')
-                        return False
+                safe_device_tap(*CONFIRM_SEND_LIFE_BUTTON)
+                wait(random.uniform(0.7, 1.1))
+                safe_device_tap(*CLOSE_SEND_LIFE_DIALOG_BUTTON)
+                wait(random.uniform(0.5, 0.8))
+                close_screen = device_capture_screen()
+                dismissed = popups.dismiss_popup(close_screen, friend_only=True)
+                if not dismissed and heart_send_confirmed(screen, close_screen, (x, y, w, h)):
                     sent += 1
-                    on_progress(sent)
-                    print(f'✅ Heart sent. Verified total: {sent}.')
-                    screen = returned
-                    popups.popup_closes = 0
+                    print(f'✅ Heart Sent: Total {sent}')
+                    if on_progress:
+                        on_progress()
+                    screen = close_screen
                 else:
-                    print("💌 Closing send life dialog...")
-                    safe_device_tap(*CLOSE_SEND_LIFE_DIALOG_BUTTON)
-                    wait(random.uniform(0.8, 1.4))
+                    print('⚠️ Heart Send Unverified')
         else:
             if until_exhausted:
                 if before_scroll is not None:
                     stalled = 0 if heart_list_moved(before_scroll, screen) else stalled + 1
                 if stalled >= 3:
-                    # Check the end from a different swipe position. A reverse
-                    # scroll must reveal earlier rows before a return can prove the end.
-                    _, y = FRIEND_LIST_SWIPE_CENTER
-                    safe_device_scroll(515, y,
-                                       direction='down', distance=145, duration=450)
-                    wait(1.2)
-                    previous = device_capture_screen()
-                    if detect_stage(previous, ['MAINMENU']) != 'MAINMENU':
-                        print('⚠️ Friends tab was lost while checking the bottom. Heart sending incomplete.')
-                        return False
-                    safe_device_scroll(515, y,
-                                       direction='up', distance=145, duration=450)
-                    wait(1.2)
-                    returned = device_capture_screen()
-                    if detect_stage(returned, ['MAINMENU']) != 'MAINMENU':
-                        print('⚠️ Friends tab was lost while checking the bottom. Heart sending incomplete.')
-                        return False
-                    buttons = detect_templates(returned, FRIEND_SEND_LIFE_TEMPLATE, FRIEND_SEND_LIFE_REGION)
-                    if buttons or heart_list_moved(screen, returned):
-                        before_scroll = None
-                        stalled = 0
-                        continue
-                    if heart_list_moved(screen, previous):
-                        print('✅ End of Friends list verified by scrolling back and returning. No send buttons remain.')
-                        return True
-                    print('⚠️ Friends list did not respond to scroll retries. Heart sending incomplete.')
-                    return False
+                    print("✅ No More Hearts to Send")
+                    return True
                 before_scroll = screen
-                print("🔄 Scrolling down to find more hearts...")
             else:
                 no_button_scroll_count += 1
                 if no_button_scroll_count >= LIVES_MAX_EMPTY_SCROLLS:
                     print(f"⚠️ No send life buttons found for {LIVES_MAX_EMPTY_SCROLLS} consecutive checks. Giving up.")
                     break
-                print(f"🔄 No send life buttons found, scrolling down... ({no_button_scroll_count}/{LIVES_MAX_EMPTY_SCROLLS})")
-            if until_exhausted:
-                safe_device_scroll(*FRIEND_LIST_SWIPE_CENTER,
-                                   direction='up', distance=115 + 15 * stalled, duration=350)
-            else:
-                safe_device_scroll(*LEADERBOARD_TOP_POSITION,
-                                   direction='up', distance=70, duration=150)
+            if not looking_for_hearts:
+                print("🔍 Looking for More Hearts")
+                looking_for_hearts = True
+            swipe_pos = FRIEND_LIST_SWIPE_CENTER if until_exhausted else LEADERBOARD_TOP_POSITION
+            safe_device_scroll(*swipe_pos, direction='up', distance=75, duration=250)
             down_scroll_count += 1
-            wait(random.uniform(0.8, 1.4))
+            wait(random.uniform(0.6, 1.0))
     return False
 
 

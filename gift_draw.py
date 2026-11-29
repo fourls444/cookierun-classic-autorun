@@ -89,10 +89,7 @@ def wait_for_screen(wait, find, description, activity='Gift Draw', *,
     raise RuntimeError(f'{activity} could not find {description}. Check LDPlayer.')
 
 
-def draw_gifts(limit, wait, main_screen, *, on_status=None):
-    if type(limit) is not int or not 1 <= limit <= 9999:
-        raise ValueError('Gift Draw limit must be from 1 to 9999.')
-
+def draw_gifts(wait, main_screen, *, limit=None, on_status=None):
     def tap(position):
         device_tap(*position)
         wait(GIFT_TAP_WAIT)
@@ -139,16 +136,17 @@ def draw_gifts(limit, wait, main_screen, *, on_status=None):
                 pick_ready = True
     opened = 0
     if pick_ready:
-        while opened < limit:
+        while limit is None or opened < limit:
             if not selection_visible:
                 wait_for_screen(wait, lambda screen: gift_pick_screen(screen) or None,
                                 'the gift selection screen', interval=GIFT_POLL_INTERVAL)
             confirm, draw_again = open_one_gift()
             opened += 1
-            print(f'🎁 Gift Opened · {opened}/{limit}')
+            print(f'🎁 Gift Opened')
             if on_status:
-                on_status(f'Gift Draw · {opened}/{limit}')
-            if opened == limit or not draw_again:
+                on_status('Opening Gifts')
+            if (limit is not None and opened >= limit) or not draw_again:
+                print('✅ No more gifts to open. Finishing...')
                 tap(confirm)
                 break
             tap(draw_again)

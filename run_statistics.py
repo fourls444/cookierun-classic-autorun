@@ -246,19 +246,6 @@ class RunStatistics:
         row = self.current
         if row is None or row['status'] != 'completed' or row['id'] in self.reported_rounds:
             return
-        number = len(self.session['rounds'])
-        count = row['boxes']
-        if count is None:
-            report = f'Round {number} Complete Mystery Boxes: unknown'
-        else:
-            noun = 'Mystery Box' if count == 1 else 'Mystery Boxes'
-            report = f'Round {number} Complete {count} {noun}'
-            types = row.get('box_types') or {'unknown': count}
-            details = [f'{BOX_TYPE_LABELS[name]}: {types.get(name, 0)}'
-                       for name in REPORT_TYPE_NAMES if types.get(name, 0)]
-            if details:
-                report += ' -> ' + ', '.join(details)
-        print(report)
         self.reported_rounds.add(row['id'])
 
     def close(self):

@@ -4,6 +4,8 @@
 /stats/
 /debug_screens/
 /command.txt
+/.cloud-attachments/
+/.freebuff/
 
 # Python and tools
 .venv/

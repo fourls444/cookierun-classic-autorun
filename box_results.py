@@ -14,11 +14,11 @@ from detection import detect_stage
 from round_rewards import read_rewards
 from screen_text import read_text, save_evidence
 
-RESULT_SETTLE_SECONDS = 1.2
-RESULT_SAMPLE_SECONDS = 0.4
+RESULT_SETTLE_SECONDS = 2.0
+RESULT_SAMPLE_SECONDS = 0.5
 RESULT_CAPTURE_LIMIT = 15
-REWARD_STABLE_FRAMES = 3
-RESULT_READ_SECONDS = 5.0
+REWARD_STABLE_FRAMES = 2
+RESULT_READ_SECONDS = 9.0
 BOX_OCR_SECONDS = 2.4
 BOX_COUNTER = (1065, 207, 1127, 257)
 
@@ -142,12 +142,16 @@ def read_result_screen(initial_screen):
         evidence_screen = last_screen
         result_seen = True
         amounts = read_rewards(last_screen, settled_only=True)
-        reward_values_seen.update(amounts)
-        streaks = Counter({name: streaks[name] + 1 if amount == last_amounts.get(name) else 1
-                           for name, amount in amounts.items()})
-        last_amounts = amounts
-        rewards = {name: amount for name, amount in amounts.items()
-                   if streaks[name] >= REWARD_STABLE_FRAMES}
+        if amounts:
+            reward_values_seen.update(amounts)
+            for name, amount in amounts.items():
+                if amount == last_amounts.get(name):
+                    streaks[name] += 1
+                else:
+                    streaks[name] = 1
+                last_amounts[name] = amount
+                if streaks[name] >= REWARD_STABLE_FRAMES:
+                    rewards[name] = amount
         if confirmed_boxes is None:
             count = count_from_screen(last_screen)
             if box_counter_visible(last_screen):
@@ -171,11 +175,11 @@ def read_result_screen(initial_screen):
         if name in rewards:
             continue
         if not result_seen:
-            reasons[name] = 'Result screen not detected during sampling'
+            reasons[name] = 'Not Detected'
         elif name in reward_values_seen:
-            reasons[name] = 'Value did not stabilize'
+            reasons[name] = 'Unstable Value'
         else:
-            reasons[name] = 'No readable value on a settled frame'
+            reasons[name] = 'Unreadable'
     if confirmed_boxes is None:
         if not result_seen:
             reasons['boxes'] = 'Result screen not detected during sampling'

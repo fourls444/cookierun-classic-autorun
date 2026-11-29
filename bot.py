@@ -296,8 +296,6 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
         if on_status:
             on_status('Running')
         updates = StartupUpdates()
-        if statistics is not None:
-            print('📊 Statistics are saved in stats/summary.txt and stats/sessions/.')
         relic_exclude = None if options["detect_relic"] else {"RELIC_COMPLETE", "RELIC_CLAIM"}
 
         last_stage = None
@@ -373,8 +371,8 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 if mode == 'gifts':
                     if on_status:
                         on_status('Opening Gifts')
-                    opened = draw_gifts(options['gift_limit'], wait, device_screen, on_status=on_status)
-                    return f'Gift Draw Finished · {opened} Opened'
+                    draw_gifts(wait, device_screen, on_status=on_status)
+                    return 'Gift Draw Finished'
                 if mode == 'hearts':
                     if on_status:
                         on_status('Sending Hearts')
@@ -382,12 +380,9 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                         device_tap(*FRIENDS_TAB_BUTTON)
                         wait_for_screen(wait, lambda screen: detect_stage(screen, ['MAINMENU']),
                                         'the Friends tab', activity='Send Hearts')
-                    def heartbeat_progress(count):
-                        if on_status:
-                            on_status(f'Hearts Sent · {count}')
 
                     completed = handle_send_friend_life(
-                        on_progress=heartbeat_progress, until_exhausted=True, wait=wait)
+                        until_exhausted=True, wait=wait)
                     if not completed:
                         raise RuntimeError('Heart sending could not continue. Check LDPlayer and the Activity Log.')
                     wait_for_screen(wait, lambda screen: True if (
@@ -451,7 +446,8 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 if options["use_cookie_relay"]:
                     purchase_cookie_relay()
                 if options["use_desired_random_boost"]:
-                    purchase_desired_random_boost(options["desired_boost_template"], options["desired_boost_name"])
+                    purchase_desired_random_boost(
+                        options["desired_boost_template"], options["desired_boost_name"], wait=wait)
                 play_game()
                 statistics.begin()
                 if interactive_window and options.get('jump_at_start'):
@@ -461,7 +457,8 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 last_stage = None
             elif stage == "GAME_START":
                 statistics.begin()
-                print("🏁 Detected Stage: GAME_START")
+                if not interactive_window:
+                    print("🏁 Detected Stage: GAME_START")
                 if options["use_fast_start"]:
                     using_fast_start()
                     if opening_jumps is not None:
@@ -620,36 +617,28 @@ def capture_round_result(statistics, screen, wait=None):
     statistics.record_rewards(rewards)
     for name, label in (('coins', 'Coins'), ('exp', 'EXP')):
         if name in reasons:
-            print(f'⚠️ {label}: {reasons[name]}.')
-    if count is None:
-        statistics.current['box_source'] = evidence
-        statistics.current['note'] = reasons['boxes']
-        statistics.save()
-        print(f'⚠️ Box count: {reasons["boxes"]}.')
-    else:
+            print(f'⚠️ {label}: {reasons[name]}')
+    if count is not None:
         statistics.record_boxes(count, evidence)
-        if count == 0:
-            statistics.print_round()
 
 
 def capture_box_types(statistics):
     current = statistics.current
     if current is None or current['status'] != 'completed':
         return
-    if current.get('box_types') is not None or current['boxes'] == 0:
+    if current.get('box_types') is not None or current.get('boxes') == 0:
         return
-    counts, evidence, reason = read_box_types(current['boxes'])
+    counts, evidence, reason = read_box_types(current.get('boxes'))
     if counts is None:
         current['box_types_source'] = evidence
         print(f'⚠️ Box types: {reason}.')
         print(f'📸 Mystery Box screenshot saved: {evidence}')
         statistics.save()
         return
-    if current['boxes'] is None:
+    if current.get('boxes') is None:
         count = sum(counts.values())
         statistics.record_boxes(count, evidence)
-        print(f'✅ Box count recovered from the Mystery Box screen: {count}.')
     if statistics.record_box_types(counts, evidence) and counts['unknown']:
         unit = 'box' if counts['unknown'] == 1 else 'boxes'
         print(f'⚠️ Box types: Could not classify {counts["unknown"]} {unit}.')
-    statistics.print_round()
+    statistics.save()
