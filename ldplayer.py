@@ -1,6 +1,8 @@
 """Find LDPlayer instances that ADB can reach, including LDMultiplayer clones."""
 import re
 import subprocess
+import time
+from pathlib import Path
 
 from config import DEVICE_IP, DEVICE_PORT
 
@@ -30,7 +32,7 @@ def instance_label(port):
 
 def _run(arguments):
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    return subprocess.run(arguments, capture_output=True, text=True,
+    return subprocess.run(arguments, capture_output=True, text=True, errors="replace",
                           timeout=ADB_TIMEOUT, creationflags=flags)
 
 
@@ -60,3 +62,56 @@ def available_ports():
         if 'connected' in result.stdout and 'cannot' not in result.stdout:
             ports.add(port)
     return sorted(ports)
+
+
+def instance_pid(console, index):
+    listing = _run([str(console), 'list2'])
+    listing.check_returncode()
+    for row in listing.stdout.splitlines():
+        fields = row.split(',')
+        if len(fields) >= 7 and fields[0] == str(index):
+            return int(fields[5])
+    raise RuntimeError('LDPlayer Instance Not Found')
+
+
+def find_instance(port):
+    """Verify the selected local ADB port against the running LDPlayer VM."""
+    index = instance_index(port)
+    if index is None or DEVICE_IP not in ('127.0.0.1', 'localhost'):
+        raise RuntimeError('Unknown LDPlayer Port')
+    players = _run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                    'Get-Process -Name dnplayer -ErrorAction SilentlyContinue | '
+                    'ForEach-Object { "$($_.Id)|$($_.Path)" }'])
+    matches = []
+    for row in players.stdout.splitlines():
+        pid, _, path = row.partition('|')
+        if not path or not pid.isdigit():
+            continue
+        console = Path(path).with_name('ldconsole.exe')
+        if not console.is_file() or instance_pid(console, index) != int(pid):
+            continue
+        log = console.parent / 'vms' / f'leidian{index}' / 'Logs' / 'VBox.log'
+        if log.is_file():
+            ports = re.findall(r'Set redirect TCP [^ ]+:(\d+) -> [^ ]+:5555\b',
+                               log.read_text(errors='replace'))
+            if ports and int(ports[-1]) != port:
+                continue
+        matches.append((console, index))
+    if len(matches) != 1:
+        raise RuntimeError('LDPlayer Instance Unconfirmed')
+    return matches[0]
+
+
+def restart_instance(console, index, wait):
+    """Close only the selected instance and wait until its window has exited."""
+    target = ['--index', str(index)]
+    if instance_pid(console, index) > 0:
+        wait(0)
+        _run([str(console), 'quit', *target]).check_returncode()
+        deadline = time.monotonic() + 30
+        while instance_pid(console, index) > 0:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('LDPlayer Close Timed Out')
+            wait(1)
+    wait(0)
+    _run([str(console), 'launch', *target]).check_returncode()

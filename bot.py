@@ -2,9 +2,11 @@ import json
 import random
 import time
 from pathlib import Path
-from subprocess import TimeoutExpired
+from subprocess import CalledProcessError, TimeoutExpired
 
-from adb import device_capture_screen, device_connect, device_reset_app, device_tap, set_device
+from adb import (DeviceOffline, device_capture_screen, device_connect, device_reset_app, device_tap,
+                 is_device_failure, reconnect_android, set_device, wait_for_android_boot)
+from ldplayer import find_instance, restart_instance
 from actions import (
     accept_congratulations,
     accept_daily_checkin,
@@ -25,11 +27,13 @@ from actions import (
     handle_inactive,
     handle_quick_receive_and_send_lives,
     handle_send_friend_life,
+    friends_tab_visible,
     open_relic_complete,
     play_game,
     purchase_cookie_relay,
     purchase_desired_random_boost,
     purchase_fast_start,
+    selected_boosts,
     start_game,
     using_cookie_relay,
     using_fast_start,
@@ -58,13 +62,14 @@ from config import (
     UI_NEXT_ROUND_DELAY,
     UI_NEXT_ROUND_DELAY_MIN,
 )
-from detection import detect_stage, load_templates
+from detection import detect_stage, detect_templates, load_templates
 from run_statistics import RunStatistics, write_json
 from box_results import ResultConnectionLost, read_result_screen
-from box_types import read_box_types
-from startup_updates import StartupUpdates
-from opening_jumps import OpeningJumps
-from gift_draw import draw_gifts, gift_draw_screen, gift_main_menu, wait_for_screen
+from box_types import mystery_box_rewards_visible, read_box_types
+from startup_updates import (GAME_ACTIVITY, GAME_PACKAGE, StartupUpdates, adb_command, foreground_package,
+                             verification_required)
+from opening_jumps import OpeningJumps, gameplay_controls_visible
+from gift_draw import draw_gifts, gift_control, gift_draw_screen, gift_main_menu, wait_for_screen
 from screen_text import keep_successful_screenshots, save_evidence
 
 # -------------------
@@ -221,16 +226,43 @@ def recover_game_connection(wait, on_status, updates, *, resume_round=False):
     last_rank_screen = None
     for attempt in range(1, max_attempts + 1):
         if on_status:
-            on_status(f'Reconnecting ({attempt}/{max_attempts})')
+            on_status(f'Reconnecting: {attempt}/{max_attempts}')
         print(f'🔌 Connection lost. Tapping Confirm ({attempt}/{max_attempts}).')
         device_tap(*CONNECTION_LOST_RELOAD_BUTTON)
 
-        for check in range(15):
+        loading = False
+        previous_results = False
+        known_transition = False
+        extra_checks = 0
+        check = 0
+        while check < 15 + extra_checks:
+            check += 1
             wait(2)
             screen = device_capture_screen()
             stage = detect_stage(screen, stages)
             if stage == 'ANTI_BOT':
-                raise RuntimeError('Player verification required. Complete it in LDPlayer, then start again.')
+                raise verification_required(screen)
+            if stage == 'CONNECTION_LOST':
+                continue
+            if detect_templates(screen, ('PREVIOUS_RESULTS_NOTICE.png',), (450, 200, 830, 290)):
+                known_transition = False
+                if not previous_results and detect_templates(
+                        screen, ('PREVIOUS_RESULTS_CONFIRM.png',), (485, 395, 785, 505)):
+                    print('Previous Results Found')
+                    device_tap(635, 452)
+                    previous_results = True
+                    extra_checks = max(25, check - 5)
+                continue
+            if detect_templates(screen, ('RECONNECT_LOADING.png',), (500, 425, 785, 565)):
+                known_transition = True
+                if not loading:
+                    loading = True
+                    extra_checks = 25
+                    print('Waiting for Game to Load')
+                    if on_status:
+                        on_status('Waiting for Game to Load')
+                continue
+            known_transition = False
             if stage in rank_screens:
                 if stage != last_rank_screen:
                     print(f'🏆 Reconnect: Detected Stage: {stage}')
@@ -253,9 +285,11 @@ def recover_game_connection(wait, on_status, updates, *, resume_round=False):
             if check % 5 == 0 and updates.check_login_during_reconnect(screen):
                 return 'PRE_GAME'
 
-        if not detect_stage(screen, ['CONNECTION_LOST']):
+        if stage != 'CONNECTION_LOST':
             break
 
+    if stage == 'CONNECTION_LOST' or known_transition:
+        raise RuntimeError('Connection lost. The game did not return to the main menu or a recognized result screen. Check LDPlayer, then start again.')
     try:
         evidence = save_evidence(screen, 'reconnect-screen', error=True)
         print(f'📸 Reconnect screenshot saved: {evidence}')
@@ -263,6 +297,187 @@ def recover_game_connection(wait, on_status, updates, *, resume_round=False):
         print(f'⚠️ Reconnect screenshot unavailable: {error}')
     raise RuntimeError('Connection lost. The game did not return to the main menu or a recognized result screen. Check LDPlayer, then start again.')
 
+
+
+def wait_for_item_selection(wait, updates, *, on_status=None):
+    """Confirm that the main menu's Play button takes us to item selection."""
+    popup_actions = {
+        'CONGRATULATIONS': accept_congratulations,
+        'LEVEL_UP': accept_level_up,
+        'DAILY_CHECKIN_BOOST_SET': accept_daily_checkin_boost_set,
+        'DAILY_CHECKIN': accept_daily_checkin,
+        'DAILY_TREASURE': accept_daily_treasure,
+        'DAILY_NEW': accept_daily_new,
+    }
+    stages = ['ANTI_BOT', 'CONNECTION_LOST', *popup_actions, 'PURCHASE_ITEM', 'MAINMENU']
+    popup_attempts = 0
+    returning_from_popup = False
+    deadline = time.monotonic() + 15
+    next_tap_at = 0.0
+    max_retries = 3
+    attempts = 0
+    screen = None
+    if on_status:
+        on_status('Opening Item Selection')
+    while time.monotonic() < deadline:
+        screen = device_capture_screen()
+        stage = detect_stage(screen, stages)
+        if stage == 'ANTI_BOT':
+            raise verification_required(screen)
+        if stage == 'CONNECTION_LOST':
+            return screen, stage
+        dismissed = updates.dismiss_popup(screen)
+        if dismissed:
+            wait(0.6)
+        elif stage in popup_actions:
+            if popup_attempts >= 6:
+                break
+            popup_attempts += 1
+            print(f'Detected Stage: {stage}')
+            popup_actions[stage]()
+            dismissed = True
+        if dismissed:
+            # Allow a fresh frame even if the popup appeared just before timeout.
+            returning_from_popup = True
+            deadline = max(deadline, time.monotonic() + 3)
+            continue
+        if stage == 'PURCHASE_ITEM':
+            return screen, stage
+        if returning_from_popup and stage == 'MAINMENU':
+            deadline = time.monotonic() + 15
+            returning_from_popup = False
+        if attempts <= max_retries and time.monotonic() >= next_tap_at:
+            position = gift_control(screen, 'HOME_PLAY', enabled=True)
+            if position is not None and (stage == 'MAINMENU' or gift_control(screen, 'HOME_RIBBON')):
+                attempts += 1
+                if attempts > 1:
+                    print(f'Main Menu Play Retry: {attempts - 1}/{max_retries}')
+                start_game(position)
+                next_tap_at = time.monotonic() + 2
+                deadline = max(deadline, next_tap_at + 1)
+        wait(0.25)
+
+    message = 'Item Selection Not Confirmed.'
+    if screen is not None:
+        try:
+            path = save_evidence(screen, 'item-selection-not-confirmed', error=True)
+            message += f' Screenshot: {path}'
+        except (OSError, RuntimeError, ValueError):
+            pass
+    raise RuntimeError(message)
+
+
+def wait_for_play_start(wait, updates, *, on_status=None):
+    """Retry Play only on item selection and return the frame that confirms the transition."""
+    deadline = time.monotonic() + 18
+    next_tap_at = 0.0
+    attempts = 0
+    screen = None
+    if on_status:
+        on_status('Waiting for Game to Start')
+    while time.monotonic() < deadline:
+        screen = device_capture_screen()
+        stage = detect_stage(screen, ['ANTI_BOT', 'CONNECTION_LOST', 'GAME_START',
+                                      'GAME_RELAY', 'GAME_COMPLETE', 'PURCHASE_ITEM'])
+        if stage == 'ANTI_BOT':
+            raise verification_required(screen)
+        if stage in ('CONNECTION_LOST', 'GAME_START', 'GAME_RELAY', 'GAME_COMPLETE'):
+            return screen, stage
+        if updates.dismiss_popup(screen):
+            wait(0.6)
+            continue
+        if stage == 'PURCHASE_ITEM':
+            if attempts < 3 and time.monotonic() >= next_tap_at and selected_boosts(screen) is None:
+                attempts += 1
+                if attempts > 1:
+                    print(f'Item Selection Play Retry: {attempts - 1}/2')
+                play_game()
+                next_tap_at = time.monotonic() + 2
+        elif gameplay_controls_visible(screen):
+            return screen, None
+        wait(0.25)
+
+    message = 'Game Start Not Confirmed.'
+    if screen is not None:
+        try:
+            path = save_evidence(screen, 'game-start-not-confirmed', error=True)
+            message += f' Screenshot: {path}'
+        except (OSError, RuntimeError, ValueError):
+            pass
+    raise RuntimeError(message)
+
+
+class FrozenGame(RuntimeError):
+    """The same game frame persisted for a full minute."""
+
+
+def restart_game(wait, on_status):
+    wait(0)
+    if on_status:
+        on_status('Restarting Cookie Run')
+    print('[WAIT] Restarting Cookie Run')
+    adb_command('am', 'force-stop', GAME_PACKAGE)
+    wait(0)
+    adb_command('am', 'start', '-W', '-n', GAME_ACTIVITY)
+    for _ in range(10):
+        wait(1)
+        if foreground_package() == GAME_PACKAGE:
+            print('[OK] Cookie Run Restarted')
+            return
+    raise RuntimeError('Cookie Run Restart Failed')
+
+
+class AutoRecovery:
+    """Count restarts across failures until a new round actually finishes."""
+
+    def __init__(self, port):
+        self.port = port
+        self.completed = None
+        self.restarts = 0
+        self.game_restarted = False
+
+    def recover(self, completed, wait, on_status):
+        if completed != self.completed:
+            self.completed = completed
+            self.restarts = 0
+            self.game_restarted = False
+        wait(0)
+        if on_status:
+            on_status('Checking ADB')
+        try:
+            reconnect_android(wait)
+        except DeviceOffline:
+            self.restart_player(wait, on_status)
+            return
+        if self.game_restarted:
+            raise RuntimeError('Game Recovery Failed Before Next Round Completed')
+        self.game_restarted = True
+        restart_game(wait, on_status)
+
+    def restart_player(self, wait, on_status):
+        if self.restarts >= 2:
+            raise RuntimeError('LDPlayer Restart Limit Reached')
+        console, index = find_instance(self.port)
+        while self.restarts < 2:
+            self.restarts += 1
+            status = f'Restarting LDPlayer {index}: {self.restarts}/2'
+            print(f'[WAIT] {status}')
+            if on_status:
+                on_status(status)
+            try:
+                restart_instance(console, index, wait)
+                if on_status:
+                    on_status('Waiting for Android')
+                if not wait_for_android_boot(wait):
+                    print('[WARN] Android Boot Timed Out')
+                    continue
+                print('[OK] Android Ready')
+                restart_game(wait, on_status)
+                self.game_restarted = True
+                return
+            except (CalledProcessError, TimeoutExpired, RuntimeError) as error:
+                print(f'[WARN] LDPlayer Recovery Failed: {error}')
+        raise RuntimeError('LDPlayer Restart Limit Reached')
 
 
 def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on_error=None):
@@ -275,26 +490,8 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
         elif stop.wait(seconds):
             raise KeyboardInterrupt
 
-    try:
-        print("🚀 cookierun-classic-autorun started")
-        print("⚠️ Screen must be 1280x720 resolution for the bot to work properly.")
-
-        if options is None:
-            options = prompt_user_options()
-        device_port = options.get('device_port', DEVICE_PORT)
-        set_device(DEVICE_IP, device_port)
-        keep_successful_screenshots(options.get('keep_success_screenshots', False))
-        print(f"📱 Connecting to device at {DEVICE_IP}:{device_port}...")
-
-        device_connect()
-        load_templates()
-
-        mode = options.get('run_mode', 'auto') if interactive_window else 'auto'
-        if mode == 'auto':
-            statistics = (statistics_factory or RunStatistics)()
-        round_limit = options.get('round_limit', 0) if interactive_window else 0
-        if on_status:
-            on_status('Running')
+    def run_loop(*, recovering):
+        nonlocal last_lives_time
         updates = StartupUpdates()
         relic_exclude = None if options["detect_relic"] else {"RELIC_COMPLETE", "RELIC_CLAIM"}
 
@@ -304,26 +501,67 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
         last_detected_time = time.time()
         session_start_time = time.time()
         session_reset_interval = random.uniform(*SESSION_RESET_INTERVAL)
-        last_lives_time = time.time()
         lives_interval = LIVES_INTERVAL
         pending_send_friend_life = False
         opening_jumps = None
-        skip_recovered_result = False
+        skip_recovered_result = recovering and statistics.current is None
+        startup_deadline = time.monotonic() + 120 if recovering else None
+        previous_results_tapped = False
+        previous_frame = None
+        last_change = time.monotonic()
+        play_start = None
 
         while stop is None or not stop.is_set():
-            device_screen = device_capture_screen()
+            if play_start is None:
+                device_screen = device_capture_screen()
+                confirmed_stage = None
+            else:
+                device_screen, confirmed_stage = play_start
+                play_start = None
             if interactive_window and detect_stage(device_screen, ['ANTI_BOT']):
-                raise RuntimeError('Player verification required. Complete it in LDPlayer, then start again.')
+                raise verification_required(device_screen)
+            if startup_deadline is not None and time.monotonic() >= startup_deadline:
+                raise RuntimeError('Game Restart Timed Out')
+            if mode == 'auto' and is_first_game and detection_group == 'PRE_GAME':
+                # A dimmed relic badge can match behind the previous-results dialog.
+                if detect_templates(device_screen, ('PREVIOUS_RESULTS_NOTICE.png',), (450, 200, 830, 290)):
+                    if startup_deadline is None:
+                        startup_deadline = time.monotonic() + 120
+                    if not previous_results_tapped and detect_templates(
+                            device_screen, ('PREVIOUS_RESULTS_CONFIRM.png',), (485, 395, 785, 505)):
+                        print('Previous Results Found')
+                        device_tap(635, 452)
+                        previous_results_tapped = True
+                        skip_recovered_result = statistics.current is None
+                    wait(1)
+                    continue
+                if startup_deadline is not None:
+                    confirmed_stage = detect_stage(device_screen, ['CONNECTION_LOST', 'GAME_COMPLETE',
+                                                                    'MYSTERY_BOX', 'OVERTAKE_BREAK_SCORE'])
+            if detection_group == 'IN_GAME' and interactive_window:
+                sample = device_screen[::8, ::8].tobytes()
+                if sample != previous_frame:
+                    previous_frame = sample
+                    last_change = time.monotonic()
+                elif time.monotonic() - last_change >= 60 and foreground_package() == GAME_PACKAGE:
+                    raise FrozenGame('Game Screen Frozen')
+            else:
+                previous_frame = None
             if detection_group != 'IN_GAME' and updates.dismiss_popup(device_screen):
                 last_stage = None
                 wait(1)
                 continue
-            stage = detect_stage(device_screen, get_detection_stage_names(detection_group, exclude=relic_exclude))
+            stage = confirmed_stage or detect_stage(
+                device_screen, get_detection_stage_names(detection_group, exclude=relic_exclude))
             if mode != 'auto' and stage != 'CONNECTION_LOST':
                 if mode == 'gifts' and gift_draw_screen(device_screen):
                     stage = 'GIFT_DRAW'
+                elif mode == 'hearts' and friends_tab_visible(device_screen):
+                    stage = 'MAINMENU'
                 elif gift_main_menu(device_screen):
                     stage = 'MAINMENU'
+            if startup_deadline is not None and (stage == 'MAINMENU' or updates.login_required):
+                startup_deadline = None
             if updates.login_required:
                 if stage != 'MAINMENU':
                     wait(2)
@@ -345,6 +583,8 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 continue
 
             if stage is None and updates.handle_if_needed(device_screen):
+                if startup_deadline is not None:
+                    startup_deadline = time.monotonic() + 120
                 if updates.login_required and on_status:
                     on_status('กรุณา Login')
                 last_stage = None
@@ -371,18 +611,19 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 if mode == 'gifts':
                     if on_status:
                         on_status('Opening Gifts')
-                    draw_gifts(wait, device_screen, on_status=on_status)
+                    draw_gifts(wait, device_screen, on_status=on_status, dismiss_popup=updates.dismiss_popup)
                     return 'Gift Draw Finished'
                 if mode == 'hearts':
                     if on_status:
                         on_status('Sending Hearts')
                     if detect_stage(device_screen, ['MAINMENU']) != 'MAINMENU':
                         device_tap(*FRIENDS_TAB_BUTTON)
-                        wait_for_screen(wait, lambda screen: detect_stage(screen, ['MAINMENU']),
-                                        'the Friends tab', activity='Send Hearts')
+                        device_screen = wait_for_screen(
+                            wait, lambda frame: frame if detect_stage(frame, ['MAINMENU']) else None,
+                            'the Friends tab', activity='Send Hearts', interval=0.1)
 
                     completed = handle_send_friend_life(
-                        until_exhausted=True, wait=wait)
+                        until_exhausted=True, wait=wait, initial_screen=device_screen)
                     if not completed:
                         raise RuntimeError('Heart sending could not continue. Check LDPlayer and the Activity Log.')
                     wait_for_screen(wait, lambda screen: True if (
@@ -437,7 +678,8 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                         on_status('Waiting for next round')
                     wait(delay)
                 is_first_game = False
-                start_game()
+                play_start = wait_for_item_selection(wait, updates, on_status=on_status)
+                last_stage = None
                 detection_group = "PRE_GAME"
             elif stage == "PURCHASE_ITEM":
                 print("🛒 Detected Stage: PURCHASE_ITEM")
@@ -447,13 +689,19 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                     purchase_cookie_relay()
                 if options["use_desired_random_boost"]:
                     purchase_desired_random_boost(
-                        options["desired_boost_template"], options["desired_boost_name"], wait=wait)
-                play_game()
-                statistics.begin()
-                if interactive_window and options.get('jump_at_start'):
-                    opening_jumps = OpeningJumps(time.monotonic() + 18, options['use_fast_start'])
-                detection_group = "IN_GAME"
-                wait(0.2)
+                        options["desired_boost_template"], options["desired_boost_name"], wait=wait,
+                        dismiss_popup=updates.dismiss_popup, boost_choices=BOOST_CHOICES)
+                play_start = wait_for_play_start(wait, updates, on_status=on_status)
+                _, started_stage = play_start
+                if started_stage != 'CONNECTION_LOST':
+                    statistics.begin()
+                    if on_status and started_stage is None:
+                        on_status('Playing')
+                    if (interactive_window and options.get('jump_at_start')
+                            and started_stage in (None, 'GAME_START')):
+                        fast_start_pending = options['use_fast_start'] and started_stage == 'GAME_START'
+                        opening_jumps = OpeningJumps(time.monotonic() + 18, fast_start_pending)
+                    detection_group = "IN_GAME"
                 last_stage = None
             elif stage == "GAME_START":
                 statistics.begin()
@@ -483,12 +731,19 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 except TimeoutExpired:
                     print('⚠️ Result read interrupted: Screen capture timed out.')
                     raise
-                complete_finish()
+                confirm = detect_templates(device_screen, ('PREVIOUS_RESULTS_CONFIRM.png',), (460, 555, 820, 720))
+                if confirm:
+                    x, y, width, height = confirm[0]
+                    device_tap(x + width // 2, y + height // 2)
+                    wait(0.5)
+                else:
+                    complete_finish()
                 detection_group = "POST_GAME"
             elif stage == "MYSTERY_BOX":
                 print("🎁 Detected Stage: MYSTERY_BOX")
                 try:
-                    capture_box_types(statistics)
+                    if not mystery_box_rewards_visible(device_screen):
+                        capture_box_types(statistics)
                 except ResultConnectionLost:
                     print('⚠️ Mystery Box read interrupted: Connection lost.')
                     detection_group = "POST_GAME"
@@ -557,7 +812,7 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 detection_group = "PRE_GAME"
             elif stage == "ANTI_BOT":
                 if interactive_window:
-                    raise RuntimeError('Player verification required. Complete it in LDPlayer, then start again.')
+                    raise verification_required(device_screen)
                 print("⚠️ Detected Stage: ANTI_BOT")
                 handle_anti_bot(device_screen)
                 last_stage = None
@@ -592,6 +847,46 @@ def main(options=None, *, stop=None, on_status=None, statistics_factory=None, on
                 handle_inactive()
                 last_stage = None
             wait(0.25)
+
+    try:
+        print("🚀 cookierun-classic-autorun started")
+        print("⚠️ Screen must be 1280x720 resolution for the bot to work properly.")
+
+        if options is None:
+            options = prompt_user_options()
+        device_port = options.get('device_port', DEVICE_PORT)
+        set_device(DEVICE_IP, device_port)
+        keep_successful_screenshots(options.get('keep_success_screenshots', False))
+        print(f"📱 Connecting to device at {DEVICE_IP}:{device_port}...")
+
+        mode = options.get('run_mode', 'auto') if interactive_window else 'auto'
+        recovery = AutoRecovery(device_port)
+        try:
+            device_connect()
+        except (RuntimeError, TimeoutExpired):
+            if not interactive_window or mode != 'auto':
+                raise
+            recovery.recover(0, wait, on_status)
+        load_templates()
+
+        if mode == 'auto':
+            statistics = (statistics_factory or RunStatistics)()
+        round_limit = options.get('round_limit', 0) if interactive_window else 0
+        if on_status:
+            on_status('Running')
+        last_lives_time = time.time()
+        while True:
+            try:
+                return run_loop(recovering=recovery.completed is not None)
+            except (TimeoutExpired, CalledProcessError, FrozenGame) as error:
+                if not interactive_window or mode != 'auto':
+                    raise
+                if not isinstance(error, FrozenGame) and not is_device_failure(error):
+                    raise
+                wait(0)
+                completed = statistics.session['summary']['completed']
+                print('[WARN] Game Screen Frozen' if isinstance(error, FrozenGame) else '[WARN] ADB Unavailable')
+                recovery.recover(completed, wait, on_status)
     except KeyboardInterrupt:
         if interactive_window:
             return 'Stopped by User'
@@ -630,6 +925,8 @@ def capture_box_types(statistics):
         return
     counts, evidence, reason = read_box_types(current.get('boxes'))
     if counts is None:
+        if reason is None:
+            return
         current['box_types_source'] = evidence
         print(f'⚠️ Box types: {reason}.')
         print(f'📸 Mystery Box screenshot saved: {evidence}')

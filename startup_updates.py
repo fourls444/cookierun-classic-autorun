@@ -17,6 +17,16 @@ GAME_PACKAGE = 'com.devsisters.crg'
 GAME_ACTIVITY = GAME_PACKAGE + '/com.devsisters.CookieRunForKakao.OvenbreakX'
 
 
+def verification_required(screen):
+    message = 'Player verification required. Complete it in LDPlayer, then start again.'
+    try:
+        path = save_evidence(screen, 'player-verification', error=True)
+        message += f' Screenshot: {path}'
+    except (OSError, ValueError, cv2.error):
+        pass
+    return RuntimeError(message)
+
+
 def adb_command(*arguments):
     result = run_adb(['adb', '-s', device_address(), 'shell',
                              *arguments], capture_output=True, text=True,
@@ -129,9 +139,12 @@ def promo_close_position(screen):
         x, y = left + px + size // 2, top + py + size // 2
         top_edge = gray[max(0, y - 35):y - 14, x - 90:x - 12] if y >= 15 else gray[:0]
         right_edge = gray[y + 13:y + 65, x + 16:x + 32]
+        # Artwork can overlap the narrow border immediately below the X.
+        narrow_edge = gray[y + 24:y + 54, x + 8:x + 16]
         if (top_edge.size and right_edge.size
                 and np.max(np.mean(top_edge >= 220, axis=1)) >= 0.85
-                and np.max(np.mean(right_edge >= 220, axis=0)) >= 0.85):
+                and (np.max(np.mean(right_edge >= 220, axis=0)) >= 0.85
+                     or np.max(np.mean(narrow_edge >= 220, axis=0)) >= 0.95)):
             return round(x * 1280 / 695), round(y * 720 / 394)
     return None
 
@@ -228,7 +241,7 @@ class StartupUpdates:
             screen = device_capture_screen()
             package = foreground_package()
             if package == GAME_PACKAGE and detection.detect_stage(screen, ['ANTI_BOT']) == 'ANTI_BOT':
-                raise RuntimeError('Player verification required. Complete it in LDPlayer, then start again.')
+                raise verification_required(screen)
             if package == GAME_PACKAGE and self.dismiss_popup(screen, package):
                 ready_checks = 0
                 action = ('wait', None)

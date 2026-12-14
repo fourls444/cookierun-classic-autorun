@@ -16,6 +16,12 @@ stop_signal = ContextVar('adb_stop_signal', default=None)
 # Each worker thread can talk to a different LDPlayer instance.
 _device = threading.local()
 
+SCREEN_CAPTURE_TIMEOUT = 5
+SCREEN_CAPTURE_RETRY_TIMEOUT = 10
+SCREEN_CAPTURE_FINAL_TIMEOUT = 15
+ADB_RECONNECT_TIMEOUT = 5
+TAP_TIMEOUT = 3
+
 
 def set_device(ip, port):
     """Point this thread's ADB commands at one device or LDPlayer instance."""
@@ -51,16 +57,22 @@ def run_adb(command, **kwargs):
 
 
 def device_connect(ip: str = None, port: int = None):
-    ip, port = _address(ip, port)
+    _connect_address(device_address(ip, port), timeout=15)
+
+
+def _connect_address(address, *, timeout):
     result = run_adb(
-        ["adb", "connect", f"{ip}:{port}"],
+        ["adb", "connect", address],
+        timeout=timeout,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True
     )
-    print(f"🔌 {result.stdout.strip().capitalize()}")
-    if "connected" not in result.stdout and "already connected" not in result.stdout:
-        raise Exception(f"❌ Failed to connect to {ip}:{port}\n{result.stderr.strip()}")
+    reply = result.stdout.strip()
+    if result.returncode or not reply.lower().startswith(('connected to ', 'already connected to ')):
+        detail = ' '.join((reply + ' ' + result.stderr).split())
+        raise RuntimeError(f"Failed to connect to {address}" + (f": {detail}" if detail else ""))
+    print(f"🔌 {reply.capitalize()}")
 
 
 def _decode_raw_capture(data):
@@ -77,27 +89,98 @@ def _decode_raw_capture(data):
     return cv2.cvtColor(pixels, cv2.COLOR_RGBA2BGR)
 
 
+def _recover_capture_connection(address):
+    # Only reset the affected instance. Leave the shared ADB server running.
+    print('[WAIT] Reconnecting ADB')
+    deadline = time.monotonic() + ADB_RECONNECT_TIMEOUT
+    try:
+        run_adb(['adb', 'disconnect', address], capture_output=True, timeout=2)
+    except subprocess.TimeoutExpired:
+        print('[WARN] ADB Disconnect Timed Out')
+    try:
+        _connect_address(address, timeout=max(0.1, deadline - time.monotonic()))
+    except (subprocess.TimeoutExpired, RuntimeError):
+        # The final capture also checks whether the connection recovered.
+        print('[WARN] ADB Reconnect Unconfirmed')
+
+
+def android_ready(address):
+    try:
+        boot = run_adb(['adb', '-s', address, 'shell', 'getprop', 'sys.boot_completed'],
+                       capture_output=True, text=True, timeout=5)
+        return boot.returncode == 0 and boot.stdout.strip() == '1'
+    except subprocess.TimeoutExpired:
+        return False
+
+
+class DeviceOffline(RuntimeError):
+    pass
+
+
+def reconnect_android(wait):
+    address = device_address()
+    for attempt in range(1, 4):
+        print(f'[WAIT] Checking ADB: {attempt}/3')
+        _recover_capture_connection(address)
+        if android_ready(address):
+            return
+        if attempt < 3:
+            wait(2)
+    raise DeviceOffline(f'ADB Device Offline ({address}). Check LDPlayer and local ADB.')
+
+
+def wait_for_android_boot(wait):
+    address = device_address()
+    deadline = time.monotonic() + 150
+    while time.monotonic() < deadline:
+        wait(3)
+        if android_ready(address):
+            return True
+        _recover_capture_connection(address)
+        if android_ready(address):
+            return True
+    return False
+
+
+def is_device_failure(error):
+    command = error.cmd
+    if not isinstance(command, (list, tuple)) or list(command[:3]) != ['adb', '-s', device_address()]:
+        return False
+    if isinstance(error, subprocess.TimeoutExpired):
+        return 'screencap' in command or 'input' in command
+    detail = str(error.stderr).lower()
+    if 'device' in detail and 'not found' in detail:
+        return True
+    return any(term in detail for term in ('offline', 'no devices', 'transport error',
+                                           'connection reset', 'closed'))
+
+
+def _run_screencap(address, *, png=False):
+    command = ["adb", "-s", address, "exec-out", "screencap"]
+    if png:
+        command.append("-p")
+    capture_options = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    try:
+        return run_adb(command, timeout=SCREEN_CAPTURE_TIMEOUT, **capture_options).stdout
+    except subprocess.TimeoutExpired:
+        print('[WAIT] Screen Capture Retry: 1/2')
+    try:
+        return run_adb(command, timeout=SCREEN_CAPTURE_RETRY_TIMEOUT, **capture_options).stdout
+    except subprocess.TimeoutExpired:
+        _recover_capture_connection(address)
+    print('[WAIT] Screen Capture Retry: 2/2')
+    return run_adb(command, timeout=SCREEN_CAPTURE_FINAL_TIMEOUT, **capture_options).stdout
+
+
 def device_capture_screen(ip: str = None, port: int = None):
-    ip, port = _address(ip, port)
+    address = device_address(ip, port)
     # Raw screencap skips PNG encoding on the device, which is roughly twice as
-    # fast as `screencap -p` on LDPlayer.
-    result = run_adb(
-        ["adb", "-s", f"{ip}:{port}", "exec-out", "screencap"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True
-    )
-    frame = _decode_raw_capture(result.stdout)
+    # fast as screencap -p on LDPlayer.
+    frame = _decode_raw_capture(_run_screencap(address))
     if frame is not None:
         return frame
     # Fall back to PNG for devices that do not emit a raw header.
-    result = run_adb(
-        ["adb", "-s", f"{ip}:{port}", "exec-out", "screencap", "-p"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=True
-    )
-    img = np.frombuffer(result.stdout, dtype=np.uint8)
+    img = np.frombuffer(_run_screencap(address, png=True), dtype=np.uint8)
     return cv2.imdecode(img, cv2.IMREAD_COLOR)
 
 
@@ -107,20 +190,16 @@ def device_tap(x: int, y: int, ip: str = None, port: int = None):
         ["adb", "-s", f"{ip}:{port}", "shell", "input", "tap", str(x), str(y)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True
+        text=True,
+        check=True,
+        timeout=TAP_TIMEOUT,
     )
 
 
 def safe_device_tap(x: int, y: int, ip: str = None, port: int = None):
-    ip, port = _address(ip, port)
     jitter_x = x + random.randint(-15, 15)
     jitter_y = y + random.randint(-15, 15)
-    run_adb(
-        ["adb", "-s", f"{ip}:{port}", "shell", "input", "tap", str(jitter_x), str(jitter_y)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True
-    )
+    device_tap(jitter_x, jitter_y, ip=ip, port=port)
 
 
 def safe_device_scroll(x: int, y: int, direction: str = "up", distance: int = 500, duration: int = 300,

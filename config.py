@@ -8,7 +8,7 @@ MATCH_THRESHOLD = 0.8
 SESSION_RESET_INTERVAL = (5400, 10800)  # 1.5-3 hours
 LIVES_INTERVAL = 60 * 60  # Minimum time between heart workflows
 UI_NEXT_ROUND_DELAY_MIN = 10  # Shortest wait after the menu is ready, starting with round two
-UI_NEXT_ROUND_DELAY = 20  # Longest wait after the menu is ready, starting with round two
+UI_NEXT_ROUND_DELAY = 15  # Longest wait after the menu is ready, starting with round two
 LIVES_MAX_TOP_SCROLLS = 15
 LIVES_MAX_DOWN_SCROLLS = 40
 LIVES_MAX_EMPTY_SCROLLS = 10
@@ -218,6 +218,11 @@ DETECTION_GROUP_POST_GAME = (
     "OVERTAKE_BREAK_SCORE",
     "GAME_COMPLETE",
     "MYSTERY_BOX",
+    "LEVEL_UP",
+    "CONGRATULATIONS",
+    "ENTER_LEAGUE",
+    "DAILY_CHECKIN",
+    "RELIC_CLAIM",
     "MAINMENU",
 )
 

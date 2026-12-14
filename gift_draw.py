@@ -1,11 +1,14 @@
 """Open earned Gift Draws from the main menu."""
 import time
+from functools import partial
 
 import cv2
 import numpy as np
 
 from adb import device_capture_screen, device_tap
 from detection import detect_stage, detect_templates
+from screen_text import save_evidence
+from startup_updates import verification_required
 
 
 GIFT_TAP_WAIT = 0.6
@@ -74,22 +77,35 @@ def gift_draw_screen(screen):
 
 
 def wait_for_screen(wait, find, description, activity='Gift Draw', *,
-                    timeout=10, interval=0.5):
+                    timeout=10, interval=0.5, dismiss_popup=None):
     deadline = time.monotonic() + timeout
+    screen = None
     while time.monotonic() < deadline:
         screen = device_capture_screen()
         if detect_stage(screen, ['ANTI_BOT']) == 'ANTI_BOT':
-            raise RuntimeError('Player verification required. Complete it in LDPlayer, then start again.')
+            raise verification_required(screen)
         if detect_stage(screen, ['CONNECTION_LOST']) == 'CONNECTION_LOST':
             raise RuntimeError(f'Connection lost. {activity} paused. Check LDPlayer before starting again.')
+        if dismiss_popup is not None and dismiss_popup(screen):
+            wait(0.6)
+            continue
         found = find(screen)
         if found is not None:
             return found
         wait(interval)
-    raise RuntimeError(f'{activity} could not find {description}. Check LDPlayer.')
+    message = f'{activity} could not find {description}. Check LDPlayer.'
+    if screen is not None:
+        try:
+            path = save_evidence(screen, 'gift-draw-screen' if activity == 'Gift Draw' else 'send-hearts-screen', error=True)
+            message += f' Screenshot: {path}'
+        except (OSError, ValueError, cv2.error):
+            pass
+    raise RuntimeError(message)
 
 
-def draw_gifts(wait, main_screen, *, limit=None, on_status=None):
+def draw_gifts(wait, main_screen, *, limit=None, on_status=None, dismiss_popup=None):
+    wait_for_gift_screen = partial(wait_for_screen, wait, dismiss_popup=dismiss_popup)
+
     def tap(position):
         device_tap(*position)
         wait(GIFT_TAP_WAIT)
@@ -99,7 +115,7 @@ def draw_gifts(wait, main_screen, *, limit=None, on_status=None):
         for attempt in range(2):
             tap(GIFT_PICK_BOTTOM_RIGHT)
             try:
-                return wait_for_screen(wait, gift_result, 'the gift result',
+                return wait_for_gift_screen(gift_result, 'the gift result',
                                        timeout=GIFT_RESULT_TIMEOUT,
                                        interval=GIFT_POLL_INTERVAL)
             except RuntimeError:
@@ -129,7 +145,7 @@ def draw_gifts(wait, main_screen, *, limit=None, on_status=None):
                 if not gift_main_menu(main_screen):
                     raise RuntimeError('Gift Draw shortcut was not found on the main menu.')
                 tap(GIFT_DRAW_SHORTCUT)
-                overview = wait_for_screen(wait, gift_overview, 'the Gift Draw menu')
+                overview = wait_for_gift_screen(gift_overview, 'the Gift Draw menu')
             draw, _ = overview
             if draw:
                 tap(draw)
@@ -138,7 +154,7 @@ def draw_gifts(wait, main_screen, *, limit=None, on_status=None):
     if pick_ready:
         while limit is None or opened < limit:
             if not selection_visible:
-                wait_for_screen(wait, lambda screen: gift_pick_screen(screen) or None,
+                wait_for_gift_screen(lambda screen: gift_pick_screen(screen) or None,
                                 'the gift selection screen', interval=GIFT_POLL_INTERVAL)
             confirm, draw_again = open_one_gift()
             opened += 1
@@ -146,15 +162,15 @@ def draw_gifts(wait, main_screen, *, limit=None, on_status=None):
             if on_status:
                 on_status('Opening Gifts')
             if (limit is not None and opened >= limit) or not draw_again:
-                print('✅ No more gifts to open. Finishing...')
+                print('✅ Gift Limit Reached' if draw_again else '✅ All Gifts Opened')
                 tap(confirm)
                 break
             tap(draw_again)
             selection_visible = False
-    exit_state = wait_for_screen(wait, exit_screen, 'the Gift Draw close button or main menu')
+    exit_state = wait_for_gift_screen(exit_screen, 'the Gift Draw close button or main menu')
     if exit_state:
         tap(exit_state[0])
-        wait_for_screen(wait, lambda screen:
+        wait_for_gift_screen(lambda screen:
                              True if gift_main_menu(screen) else None,
                              'the main menu')
     return opened

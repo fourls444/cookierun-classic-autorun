@@ -79,7 +79,7 @@ def _crop_region(img, region):
     return img[y1:y2, x1:x2]
 
 
-def detect_templates(screen, template_files, region=None):
+def detect_templates(screen, template_files, region=None, *, all_rows=False):
     normalized = _normalize(screen)
     if normalized is None:
         return []
@@ -93,13 +93,19 @@ def detect_templates(screen, template_files, region=None):
         template = _get_template_gray(filename)
         if template is None:
             continue
+        th, tw = template.shape[:2]
+        if th > screen_gray.shape[0] or tw > screen_gray.shape[1]:
+            continue
         result = cv2.matchTemplate(screen_gray, template, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(result)
-        if max_val >= MATCH_THRESHOLD:
-            th, tw = template.shape[:2]
-            x = max_loc[0] + offset_x
-            y = max_loc[1] + offset_y
-            matches.append((x, y, tw, th))
+        while True:
+            _, score, _, (x, y) = cv2.minMaxLoc(result)
+            if score < MATCH_THRESHOLD:
+                break
+            matches.append((x + offset_x, y + offset_y, tw, th))
+            if not all_rows:
+                break
+            # Each friend has one button. Suppress overlapping hits on this row.
+            result[max(0, y - th + 1):y + th] = -1
     return matches
 
 

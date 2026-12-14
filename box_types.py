@@ -9,6 +9,7 @@ import numpy as np
 
 from adb import device_capture_screen
 from box_results import check_result_stage
+from detection import detect_templates
 from screen_text import save_evidence
 
 
@@ -98,6 +99,10 @@ def detect_box_types(screen, expected_count):
     return result
 
 
+def mystery_box_rewards_visible(screen):
+    return detect_templates(screen, ('MYSTERY_BOX_CONFIRM.png',), (490, 580, 805, 700))
+
+
 def read_box_types(expected_count):
     previous = None
     previous_screen = None
@@ -106,6 +111,8 @@ def read_box_types(expected_count):
     time.sleep(0.35)
     for attempt in range(3):
         screen = device_capture_screen()
+        if check_result_stage(screen, 'MYSTERY_BOX') and mystery_box_rewards_visible(screen):
+            return None, None, None
         # Require a second capture even when its pixels can reuse the previous result.
         if not check_result_stage(screen, 'MYSTERY_BOX'):
             counts = None

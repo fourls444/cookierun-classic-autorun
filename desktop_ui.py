@@ -109,7 +109,7 @@ def history_averages(rounds):
 
 
 def format_average(total, divisor):
-    return f'{total / divisor:,.2f}'.rstrip('0').rstrip('.') if divisor else '-'
+    return f'{total / divisor:,.0f}' if divisor else 'N/A'
 
 
 def finished_sessions(directory):
@@ -163,14 +163,14 @@ def round_screenshot(row, directory):
 
 def history_result_notes(summary):
     lines = []
-    for label, known in (('Box counts', 'known_box_rounds'),
+    for label, known in (('Box', 'known_box_rounds'),
                          ('Coin', 'known_coin_rounds'),
                          ('EXP', 'known_exp_rounds')):
         unread = summary['completed'] - summary[known]
         if unread:
             unit = 'round' if unread == 1 else 'rounds'
             lines.append(f'{label} Unread: {unread:,} {unit}')
-        if label == 'Box counts':
+        if label == 'Box':
             unknown_types = summary['box_type_totals']['unknown']
             if unknown_types:
                 unit = 'box'
@@ -251,6 +251,40 @@ def open_log_screenshot(widget, event):
 
 
 SHORT_LOG_MESSAGES = {
+    'Friend leaderboard top search limit reached. Skipping heart sending': 'Friends List Start Not Found',
+    'Heart sending time/scroll limit reached. Returning to the main loop': 'Heart Scan Limit Reached',
+    'Send Hearts could not find the Friends tab. Check LDPlayer': 'Friends Tab Not Found',
+    'No more gifts to open. Finishing': 'All Gifts Opened',
+    'Gift Draw could not find the Gift Draw close button or main menu. Check LDPlayer': 'Gift Draw Exit Not Found',
+    'Gift Draw could not find the main menu. Check LDPlayer': 'Gift Draw Exit Not Found',
+    'Connection lost. Gift Draw paused. Check LDPlayer before starting again': 'Gift Draw Interrupted: Connection Lost',
+    'Connection lost. Send Hearts paused. Check LDPlayer before starting again': 'Heart Sending Interrupted: Connection Lost',
+    'กรุณา Login ใน LDPlayer แล้วรอให้เกมกลับเข้าเมนูหลัก': 'Please Login in LDPlayer',
+    'Reconnect: Detected Stage: GAME_COMPLETE': 'Results Screen Detected',
+    'Reconnect: Detected Stage: LEAGUE_RESULTS': 'Results Screen Detected',
+    'Reconnect: Detected Stage: PREVIOUS_RANK_RESULTS': 'Results Screen Detected',
+    'Reconnect: Detected Stage: ENTER_LEAGUE': 'Enter League Detected',
+    'Box types: Mystery Box screen not detected during sampling': 'Box Types Unknown: Mystery Box Screen Missing',
+    'Handling Send Friend Life': 'Sending Hearts',
+    'Top of Friend Leaderboard reached': 'Top of Friends List',
+    'Start of the Friends list reached by scrolling': 'Top of Friends List',
+    'Friend list no longer moves. Done sending lives': 'Heart Sending Complete',
+    'Friend list did not move and the bottom was not verified. Heart sending incomplete': 'Friends List End Unverified',
+    'Heart sending time limit reached': 'Heart Sending Timed Out',
+    'Game connection lost. Reopen the game in LDPlayer, then start again': 'Connection Lost',
+    'Box types: Box detections did not stabilize': 'Box Types Unstable',
+    'Sending life to friend': 'Sending Heart',
+    'Confirming send life': 'Confirming Heart',
+    'Scrolling down to find more hearts': 'Scanning Friend',
+    'Scrolling up to find Send Friend Life': 'Scanning Friend',
+    'Closing send life dialog': 'Closing Heart Dialog',
+    'Friends tab was lost while scanning. Heart sending incomplete': 'Friends List Lost',
+    'Heart send could not be verified': 'Heart Send Unverified',
+    'Coins could not be confirmed on the settled result screen': 'Coins Unconfirmed',
+    'EXP could not be confirmed on the settled result screen': 'EXP Unconfirmed',
+    'Gift Draw could not find a gift box. Check LDPlayer': 'Gift Selection Not Found',
+    "'gift_limit'": 'Gift Settings Error',
+    'SESSION SUMMARY': 'Session Summary',
     'Detected Stage: MAINMENU': 'Main Menu',
     'Detected Stage: PURCHASE_ITEM': 'Item Selection',
     'Detected Stage: GAME_START': 'Round Started',
@@ -277,8 +311,8 @@ SHORT_LOG_MESSAGES = {
     'cookierun-classic-autorun started': 'Started',
     'Screen must be 1280x720 resolution for the bot to work properly': 'Requires 1280 × 720',
     'Statistics are saved in stats/summary.txt and stats/sessions/': 'Stats Saved to stats/',
-    'Starting the game': 'Starting Round',
-    'Playing the game': 'Playing',
+    'Starting the game': 'Pressing Main Menu Play',
+    'Playing the game': 'Pressing Play',
     'Completing the game': 'Finishing Round',
     'Stop requested': 'Stopping',
     'Bot stopped by user': 'Stopped By User',
@@ -313,6 +347,7 @@ SHORT_LOG_MESSAGES = {
     'Closing Party Run mode': 'Exiting Party Run',
     'Closing Game Settings': 'Closing Settings',
     'Handling Inactive state': 'Resuming Game',
+    'Scanning Friends from the current position': 'Scanning Friend',
     'Handling Quick Receive and Send Lives': 'Checking Mailbox',
     'No lives to receive. Proceeding to send lives': 'No Hearts to Receive',
     'Receiving all lives': 'Receiving Hearts',
@@ -347,13 +382,19 @@ SHORT_LOG_PATTERNS = tuple((re.compile(pattern), replacement) for pattern, repla
     (r'Reconnect screenshot saved: .*', 'Reconnect Screenshot Saved'),
     (r'Mystery Box screenshot saved: .*', 'Mystery Box Screenshot Saved'),
     (r'Reconnect screenshot unavailable: .*', 'Screenshot Save Failed'),
-    (r'Screen Capture Timed Out after .*', 'Screen Capture Timed Out'),
+    (r'Screen Capture Timed Out after (\d+(?:\.\d+)?)s .*', r'Screen Capture Timed Out: \1s'),
     (r'ADB Device Offline \(.*', 'ADB Offline'),
     (r'Could not confirm .+ as the only checked boost\..*', 'Boost Selection Unverified'),
+    (r'Boost selection screen not found\. Multi-Buy was not pressed\. Screenshot: .*', 'Boost Menu Not Found'),
     (r'Boost purchase timed out\..*', 'Boost Purchase Timed Out'),
     (r'Gift Draw could not find the Gift Draw menu\..*', 'Gift Menu Not Found'),
     (r'Gift Draw could not find the (?:gift selection screen|bottom-right gift box)\..*', 'Gift Selection Not Found'),
     (r'Gift Draw could not find the gift result\..*', 'Gift Result Not Found'),
+    (r'Gift Draw could not find the (?:Gift Draw close button or )?main menu\..*', 'Gift Draw Exit Not Found'),
+    (r'Player verification required\..* Screenshot: .*', 'Verification Required in LDPlayer'),
+    (r'Send Hearts could not find the Friends tab\..*', 'Friends Tab Not Found'),
+    (r'Send Hearts could not find the main menu\..*', 'Main Menu Not Found'),
+    (r'Connection lost\. Boost purchase interrupted\..*', 'Boost Purchase Interrupted: Connection Lost'),
     (r'Could not close .+ after \d+ attempts\. Screenshot: .*', 'Popup Still Open'),
     (r'(Coins|EXP): (Unreadable|Not Detected|Unstable Value)\.?', r'\1 \2'),
     (r'Box count: Result screen not detected during sampling\.?', 'Box Count Unknown: Result Screen Missing'),
@@ -397,7 +438,33 @@ SHORT_LOG_PATTERNS = tuple((re.compile(pattern), replacement) for pattern, repla
     (r'Could not read box types; keeping count as unknown type: .*', 'Box Types Unknown'),
     (r'Could not open (?:a log file|log): .*', 'Log Unavailable'),
     (r'Could not read statistics file: (.+)', r'Could Not Read Stats: \1'),
+    (r'(?:Cannot|Failed to) connect to .*\b10061\b.*', 'ADB Connection Refused: 10061'),
+    (r"Command .*['\"]screencap['\"].* timed out after (\d+(?:\.\d+)?) seconds?", r'Screen Capture Timed Out: \1s'),
+    (r"Command .*['\"]screencap['\"].* returned non-zero exit status \d+\.?", 'Screen Capture Failed'),
+    (r'OpenCV\(.*imdecode.*', 'Screenshot Decode Failed'),
+    (r'Heart sent\. Verified total: (\d[\d,]*)\.?', r'Heart Sent: Total \1'),
+    (r'(Coins|EXP): (?:Value did not stabilize|Unstable Value)\.?', r'\1 Unstable'),
+    (r'Box count recovered from the Mystery Box screen: (\d+)\.?', r'Box Count Recovered: \1'),
+    (r'Result screenshot saved: .*', 'Result Screenshot Saved'),
+    (r'Gift Opened · (\d+/\d+)', r'Gift Opened: \1'),
+    (r'Boost Selection Confirmed: (.+)', r'Boost Confirmed: \1'),
+    (r'Retrying Desired Random Boost \(attempt (\d+(?:/\d+)?)\)\.\.\.', r'Retrying Boost Roll: \1'),
+    (r'Re-attempting boost roll\.\.\.', 'Retrying Boost Roll'),
+    (r'No send life buttons found for (\d+) consecutive checks\. Giving up\.', r'Heart Buttons Not Found: \1 Checks'),
+    (r'Connection restored at \w+\. Resuming results\.', 'Connection Restored: Resuming Results'),
+    (r'Box types: Could not classify (\d+) box(?:es)?\.', r'Box Types Unknown: \1'),
+    (r'Box types: (.+?)\.?', r'Box Types Unknown: \1'),
+    (r'Heart Scan Failed: (Scroll Unstable|Scroll Stalled|Receipt Stuck|Row Not Updated)(?:\. Screenshot: .*)?', r'\1'),
+    (r'Heart Scan Failed: Send Prompt Missing(?:\. Screenshot: .*)?', 'Heart Prompt Missing'),
+    (r'Heart Scan Failed: Send Result Missing(?:\. Screenshot: .*)?', 'Heart Result Missing'),
+    (r'Heart Scan Failed: Friends Tab Unavailable(?:\. Screenshot: .*)?', 'Friends Tab Missing'),
+    (r'Heart Scan Failed: Two Sends Unverified(?:\. Screenshot: .*)?', 'Hearts Unverified'),
     (r'Failed to connect to .*', 'ADB Connection Failed'),
+    (r'Retrying Main Menu Play: (\d+/\d+)', r'Main Menu Play Retry: \1'),
+    (r'Retrying Play: (\d+/\d+)', r'Item Selection Play Retry: \1'),
+    (r'Screen Capture Timed Out after (\d+(?:\.\d+)?)s .*', r'Screen Capture Timed Out: \1s'),
+    (r'ADB Tap Timed Out after (\d+(?:\.\d+)?)s .*', r'ADB Tap Timed Out: \1s'),
+    (r'ADB Tap Failed .*', 'ADB Tap Failed'),
 ))
 
 
@@ -422,6 +489,8 @@ def parse_log_line(message, timestamp=None):
         if match:
             timestamp = match[1]
             message = message[match.end():]
+    while message.startswith('log: ') and (nested := LOG_TIME.match(message[5:])):
+        message = message[5 + nested.end():]
     symbol = LOG_SYMBOL.match(message)
     if symbol:
         icon = symbol['icon']
@@ -429,7 +498,14 @@ def parse_log_line(message, timestamp=None):
     else:
         icon = ''
     badge, separator, after_badge = message.partition('] ')
-    if separator and badge.removeprefix('[') in LOG_COLORS and badge.startswith('['):
+    short = shorten_log_message(message)
+    if short.startswith(('ADB Connection Refused:', 'Screen Capture Timed Out:', 'Screen Capture Failed',
+                         'Screenshot Decode Failed', 'Gift Settings Error', 'ADB Tap Timed Out:', 'ADB Tap Failed')):
+        tag = 'ERROR'
+    elif short.startswith(('Retrying Boost Menu:', 'Retrying Boost Roll',
+                           'Main Menu Play Retry:', 'Item Selection Play Retry:')):
+        tag = 'WAIT'
+    elif separator and badge.removeprefix('[') in LOG_COLORS and badge.startswith('['):
         tag = badge[1:]
         message = after_badge
     elif icon == '❌' or message.startswith('Error:'):
@@ -448,17 +524,37 @@ def parse_log_line(message, timestamp=None):
     return timestamp, tag, message
 
 
+def read_saved_log(contents):
+    previous = None
+    for line in contents.splitlines():
+        if not line.strip():
+            continue
+        entry = parse_log_line(line)
+        if previous is not None:
+            refused = re.match(r'Cannot connect to (\S+): .*\b10061\b', previous[2])
+            failure = re.fullmatch(r'(?:Error: )?(?:❌ )?Failed to connect to (\S+)', entry[2])
+            if refused and failure and refused[1] == failure[1]:
+                yield previous
+                previous = None
+                continue
+            yield previous
+        previous = entry
+    if previous is not None:
+        yield previous
+
+
 def insert_log_line(widget, timestamp, tag, message):
     if timestamp:
         widget.insert('end', f'[{timestamp[-8:]}] ', ('time', 'entry'))
-    widget.insert('end', f'[{tag}]'.ljust(7) + ' ', (tag, 'entry'))
+    widget.insert('end', f'[{tag}] ', (tag, 'entry'))
     snapshot = LOG_SCREENSHOT.search(message)
     short = shorten_log_message(message)
     if snapshot and short == message.removeprefix('Error: ').removeprefix('Warning: '):
         short = short[:snapshot.start() - (len(message) - len(short))].rstrip(' :.')
     widget.insert('end', short, 'entry')
     if snapshot:
-        widget.insert('end', '  Open Screenshot', ('screenshot', 'entry', f'screenshot:{snapshot[1]}'))
+        widget.insert('end', '  ', 'entry')
+        widget.insert('end', 'Open Screenshot', ('screenshot', 'entry', f'screenshot:{snapshot[1]}'))
     widget.insert('end', '\n', 'entry')
 
 
@@ -515,6 +611,25 @@ def describe_session_error(error):
                     f'adb disconnect {target} and then adb connect {target}.',
                     'ADB Device Offline\nReconnect ADB, then press Start.',
                 )
+        if command[:2] == ('adb', '-s') and command[3:6] == ('shell', 'input', 'tap'):
+            target = command[2]
+            if isinstance(error, subprocess.TimeoutExpired):
+                return (
+                    f'ADB Tap Timed Out after {error.timeout:g}s ({target}).',
+                    'ADB Tap Timed Out\nCheck LDPlayer, then press Start.',
+                )
+            detail = error.stderr or ''
+            if isinstance(detail, bytes):
+                detail = detail.decode(errors='replace')
+            detail = ' '.join(detail.split())
+            return (
+                f'ADB Tap Failed ({target}, exit {error.returncode}).' + (f' {detail}' if detail else ''),
+                'ADB Tap Failed\nCheck LDPlayer and the Activity Log.',
+            )
+    if message == 'LDPlayer Restart Limit Reached':
+        return message, 'LDPlayer Recovery Failed\nCheck LDPlayer and press Start.'
+    if message.startswith('ADB Device Offline ('):
+        return message, 'ADB Offline\nCheck LDPlayer and local ADB.'
     if message.startswith('Connection lost.'):
         return message, 'Connection Lost\nCheck LDPlayer, then start again.'
     if message.startswith('Player verification required.'):
@@ -634,13 +749,6 @@ def run_session(options, stop, events):
             mode = options.get('run_mode', 'auto')
             if mode == 'auto':
                 bot.save_options(bot.SETTINGS_PATH, options)
-            elif mode == 'gifts':
-                saved = bot.load_saved_options(bot.SETTINGS_PATH) or {
-                    'use_fast_start': False, 'use_cookie_relay': False,
-                    'use_desired_random_boost': False, 'detect_relic': False,
-                }
-                saved['gift_limit'] = options['gift_limit']
-                bot.save_options(bot.SETTINGS_PATH, saved)
             with redirect_stdout(output):
                 outcome = bot.main(options, stop=stop, on_status=update_status,
                                    statistics_factory=new_statistics, on_error=record_error)
@@ -689,10 +797,11 @@ def create_run_buttons(parent, start, stop):
         key = f'Run{name.title()}.TButton'
         style.configure(key, background=color, foreground=INK,
                         font=('Segoe UI', 12, 'bold'), padding=(10, 5),
-                        borderwidth=1, relief='flat', anchor='center')
+                        borderwidth=0, relief='flat', anchor='center')
         style.map(key, background=[('disabled', FIELD), ('active', hover)],
                   foreground=[('disabled', '#8893a2')],
-                  bordercolor=[('focus', '#b7d4ff'), ('!focus', BORDER)],
+                  focuscolor=[('disabled', FIELD), ('focus', INK)],
+                  bordercolor=[('disabled', FIELD), ('active', hover), ('!disabled', color)],
                   lightcolor=[('disabled', FIELD), ('!disabled', color)],
                   darkcolor=[('disabled', FIELD), ('!disabled', color)])
         buttons.append(ttk.Button(
@@ -748,9 +857,9 @@ class UtilityDialog:
         header = tk.Frame(window, bg=PANEL)
         header.pack(fill='x')
         owner.label(header, title, 14, bold=True).pack(side='left')
-        description = ('Sends hearts down the Friends list until none remain or you press Stop.'
+        description = ('Send hearts down the Friends list\nuntil none remain or you press Stop.'
                        if mode == 'hearts' else
-                       'Opens earned gifts continuously until points run out or you press Stop.')
+                       'Open gifts while draws are available.\nPress Stop to finish early.')
         tk.Label(window, text=description, bg=PANEL, fg=MUTED, font=('Segoe UI', 10),
                  wraplength=340, justify='left').pack(anchor='w', pady=(4, 16))
 
@@ -1037,17 +1146,20 @@ class DesktopWindow:
         self.label(limit, '0 = Unlimited', 9, fg=MUTED).pack(side='left', padx=8)
 
         latest = self.panel(sidebar, 0, 'Round Result', sticky='nsew', pady=(0, UI_GAP))
-        latest.rowconfigure(2, weight=1)
-        self.latest_time = self.label(latest, 'Time: 0:00', 10, bg=FIELD, fg=GREEN)
-        self.latest_time.config(padx=5)
-        self.latest_time.grid(row=0, column=1, sticky='ne', pady=(0, UI_GAP))
-        self.latest_text = self.label(latest, '', 9, fg=MUTED)
-        self.latest_text.grid(row=1, column=0, columnspan=2, sticky='w', pady=(0, 3))
-        self.latest_text.grid_remove()
+        latest.rowconfigure(1, weight=1)
+        badges = tk.Frame(latest, bg=PANEL)
+        badges.grid(row=0, column=1, sticky='e', pady=(0, UI_GAP), padx=(UI_GAP, 0))
+        self.latest_round, self.latest_boxes, self.latest_time = (
+            self.label(badges, '', 10, bg=FIELD, fg=color) for color in (LOG_COLORS['INFO'], AMBER, '#d4b8ff')
+        )
+        for index, badge in enumerate((self.latest_boxes, self.latest_round, self.latest_time)):
+            badge.config(padx=4)
+            badge.pack(side='left', padx=(UI_GAP if index else 0, 0))
+        self.show_round_header(0, 0, '0:00')
         self.latest_detail = ''
-        add_tooltip(self.latest_text, lambda: self.latest_detail)
-        self.latest_reward_widgets = self.reward_row(latest, 2, compact=True)
-        self.latest_grades = self.grade_row(latest, 3, compact=True, framed=True)
+        add_tooltip(self.latest_boxes, lambda: self.latest_detail)
+        self.latest_reward_widgets = self.reward_row(latest, 1, compact=True)
+        self.latest_grades = self.grade_row(latest, 2, compact=True, framed=True)
 
         summary = tk.Frame(sidebar, bg=PANEL, padx=UI_PADDING, pady=UI_PADDING,
                            highlightbackground=BORDER, highlightthickness=1)
@@ -1195,7 +1307,7 @@ class DesktopWindow:
             )),
             ('Saved settings', (
                 'Open Send Hearts or Open Gifts in the top bar. Each has its own Start and Stop controls and returns to the main menu when finished.',
-                'Gift Draw Limit sets how many gifts to open. Each successful draw uses one earned gift.',
+                'Open Gifts uses earned gifts until none remain or you press Stop.',
                 'Fast Start: Buys the boost and taps its opening prompt.',
                 'Cookie Relay: Buys Relay and uses it when the relay prompt appears.',
                 'Jump 7 times at start: Taps Jump when controls are ready. With Fast Start, skips the jumps if the controls cannot be confirmed afterward.',
@@ -1210,7 +1322,7 @@ class DesktopWindow:
                 'The app stops if the main menu does not return or if player verification appears.',
             )),
             ('Results and logs', (
-                'Round Result shows the time, Coins, EXP and Box count from the most recent result. A dash marks an unread value.',
+                'Round Result shows the time, Coins, EXP and Box count from the most recent result. N/A marks a value the app could not read.',
                 'Summary shows totals after stopping. Coins and EXP include only rounds with confirmed values. History opens earlier summaries.',
                 'Rounds shows Coins, EXP and Box count for each completed round in a saved run.',
                 'Activity Log shows timestamped events. Open Logs lets you review saved logs and filter errors and warnings. Copy Log copies the text.',
@@ -1284,7 +1396,7 @@ class DesktopWindow:
     def show_rewards(self, widgets, amounts):
         for name, widget in widgets.items():
             value = amounts.get(name)
-            widget.config(text='-' if value is None else f'{value:,}')
+            widget.config(text='N/A' if value is None else f'{value:,}')
 
     def metric_row(self, parent, row, *, compact=False):
         metrics = tk.Frame(parent, bg=FIELD, highlightbackground=BORDER,
@@ -1303,19 +1415,24 @@ class DesktopWindow:
 
     def render_summary(self, summary, duration, metrics, grades, reward_widgets, note_widget):
         completed = summary['completed']
-        values = (completed, summary['total_boxes'], duration)
+        box_count = summary['total_boxes'] if summary['known_box_rounds'] or not completed else None
+        values = (completed, 'N/A' if box_count is None else box_count, duration)
         for widget, value in zip(metrics, values):
             widget.config(text=str(value))
-        counts, note = box_display(summary['total_boxes'], summary['box_type_totals'])
+        counts, note = box_display(box_count, summary['box_type_totals'])
+        if box_count is None:
+            note = ''
         self.show_grades(grades, counts)
         if summary['unknown_box_rounds']:
-            unread = f'Unknown box count: {summary["unknown_box_rounds"]} rounds'
+            unread_count = summary['unknown_box_rounds']
+            unit = 'round' if unread_count == 1 else 'rounds'
+            unread = f'Box Unread: {unread_count:,} {unit}'
             note = ' · '.join(filter(None, (note, unread)))
         rewards = {}
         coverage = {}
         for name, (total, known) in REWARD_FIELDS.items():
             count = summary[known]
-            rewards[name] = summary[total]
+            rewards[name] = summary[total] if count or not completed else None
             if count < completed:
                 coverage.setdefault(count, []).append('Coins' if name == 'coins' else 'EXP')
         self.show_rewards(reward_widgets, rewards)
@@ -1345,13 +1462,13 @@ class DesktopWindow:
         window.title('History')
         window.configure(bg=PANEL, padx=12, pady=12)
         window.columnconfigure((0, 1), weight=1)
-        window.rowconfigure(7, weight=1)
+        window.rowconfigure(9, weight=1)
         configure_dialog_window(window, self.root)
-        window.geometry('370x535')
-        window.minsize(370, 535)
+        window.geometry('370x450')
+        window.minsize(370, 450)
         self.small_button(window, 'Open Folder',
                           lambda: self.open_session_folder(window)).grid(
-                              row=9, column=0, columnspan=2, sticky='e')
+                              row=9, column=0, columnspan=2, sticky='se')
         rewards = self.reward_row(window, 1, total=True)
         rewards['coins'].master.master.grid_configure(pady=(0, 8))
         metrics = self.metric_row(window, 3)
@@ -1367,23 +1484,23 @@ class DesktopWindow:
             heading.config(anchor='w' if column == 0 else 'e', padx=4)
             heading.grid(row=0, column=column, sticky='ew', padx=(0, 1) if column < 3 else 0)
         average_widgets = []
-        for row, label in enumerate(('Per Round', 'Per Hour'), 1):
+        for row, label in enumerate(('1 Round', '1 Hour'), 1):
             name = self.label(table, label, 9)
             name.config(anchor='w', padx=4)
             name.grid(row=row, column=0, sticky='ew', padx=(0, 1), pady=(1, 0))
             values = []
             for column in range(1, 4):
-                value = self.label(table, '-', 9, bold=True, fg=GREEN)
+                value = self.label(table, 'N/A', 9, bold=True, fg=GREEN)
                 value.config(anchor='e', padx=4)
                 value.grid(row=row, column=column, sticky='ew',
                            padx=(0, 1) if column < 3 else 0, pady=(1, 0))
                 values.append(value)
             average_widgets.append(values)
-        add_tooltip(averages, 'Each average uses rounds with a confirmed value. Per Hour uses their recorded playing time.')
+        add_tooltip(averages, 'Each average uses rounds with a confirmed value. The hourly average uses their recorded playing time.')
         grades = self.grade_row(window, 6, framed=True)
         grades['rainbow'].master.master.grid_configure(pady=(0, 8))
         distribution = tk.Frame(window, bg=PANEL)
-        distribution.grid(row=7, column=0, columnspan=2, sticky='nsew', pady=(0, 8))
+        distribution.grid(row=7, column=0, columnspan=2, sticky='ew', pady=(0, 8))
         distribution.columnconfigure(0, weight=1)
         distribution.rowconfigure(0, weight=1)
         style = ttk.Style(window)
@@ -1394,10 +1511,11 @@ class DesktopWindow:
                         borderwidth=0, relief='flat', lightcolor=FIELD, darkcolor=FIELD,
                         font=('Segoe UI', 9, 'bold'))
         counts = ttk.Treeview(distribution, columns=('boxes', 'share', 'rounds'), show='headings',
-                              height=2, selectmode='none', style='BoxCounts.Treeview')
+                              height=1, selectmode='none', style='BoxCounts.Treeview')
         counts.grid(row=0, column=0, sticky='nsew')
         scroll = ttk.Scrollbar(distribution, command=counts.yview, style='Dark.Vertical.TScrollbar')
         scroll.grid(row=0, column=1, sticky='ns')
+        scroll.grid_remove()
         counts.configure(yscrollcommand=scroll.set)
         add_tooltip(counts, 'Rounds (%) uses only rounds with a confirmed Box count, including zero.')
         for key, label, width in (('boxes', 'Box / Round', 107), ('share', 'Rounds (%)', 111),
@@ -1431,10 +1549,22 @@ class DesktopWindow:
             else:
                 note.grid_remove()
             counts.delete(*counts.get_children())
-            for bucket in summary['distribution']:
+            buckets = summary['distribution']
+            counts.config(height=max(1, min(5, len(buckets))))
+            if len(buckets) > 5:
+                scroll.grid()
+            else:
+                scroll.grid_remove()
+            for bucket in buckets:
                 count = bucket['boxes']
                 counts.insert('', 'end', values=(f'{count} Box', f'{bucket["percent_of_known"]:g}%',
                                                  f'{bucket["rounds"]:,}'))
+
+            window.update_idletasks()
+            minimum_height = max(450, window.winfo_reqheight())
+            window.minsize(370, minimum_height)
+            if window.winfo_height() < minimum_height:
+                window.geometry(f'{max(370, window.winfo_width())}x{minimum_height}')
 
         selector.bind('<<ComboboxSelected>>', refresh)
         refresh()
@@ -1531,7 +1661,7 @@ class DesktopWindow:
             rows.clear()
             for number, row in records[selector.current()][3]:
                 amounts = [row.get(key) for key in ('coins', 'exp', 'boxes')]
-                values = [f'{amount:,}' if type(amount) is int and amount >= 0 else '-'
+                values = [f'{amount:,}' if type(amount) is int and amount >= 0 else 'N/A'
                           for amount in amounts]
                 rows[table.insert('', 'end', values=(number, *values))] = row
             first = next(iter(rows))
@@ -1682,7 +1812,7 @@ class DesktopWindow:
                 freed += file_size
             refresh()
             messagebox.showinfo('Screenshots deleted',
-                                f'Removed {removed:,} files and freed {format_size(freed)}.',
+                                f'Removed {removed:,} files.\nFreed {format_size(freed)}.',
                                 parent=window)
 
         keep.bind('<<ComboboxSelected>>', update_plan)
@@ -1745,7 +1875,7 @@ class DesktopWindow:
             try:
                 if index > 0:
                     contents = paths[index - 1].read_text(encoding='utf-8', errors='replace')
-                    rows = (parse_log_line(line) for line in contents.splitlines() if line.strip())
+                    rows = read_saved_log(contents)
                 else:
                     rows = self.log_entries
             except OSError as error:
@@ -1777,10 +1907,15 @@ class DesktopWindow:
         copy_button.pack(side='right', padx=5)
         refresh()
 
+    def show_round_header(self, number, count, duration):
+        self.latest_round.config(text=f'Round {number}')
+        self.latest_boxes.config(text='Box N/A' if count is None else f'{count} Box')
+        self.latest_time.config(text=f'Time {duration}')
+
     def show_grades(self, widgets, values, *, missing=None):
         for key, widget in widgets.items():
             value = values.get(key, missing)
-            widget.config(text='-' if value is None else f'×{value:,}')
+            widget.config(text='N/A' if value is None else f'×{value:,}')
 
     def append_log(self, timestamp, message):
         if not message.strip():
@@ -1871,9 +2006,7 @@ class DesktopWindow:
                        desired_boost_template=dict(bot.BOOST_CHOICES).get(name),
                        round_limit=round_limit, gift_limit=self.gift_limit,
                        keep_success_screenshots=self.keep_success.get())
-        self.latest_text.config(text='')
-        self.latest_text.grid_remove()
-        self.latest_time.config(text='Time: 0:00')
+        self.show_round_header(0, 0, '0:00')
         self.latest_detail = ''
         self.summary_note.config(text='')
         self.summary_note.grid_remove()
@@ -1929,8 +2062,9 @@ class DesktopWindow:
                     self.set_status(label, AMBER)
                 elif payload in ('Sending Hearts', 'Opening Gifts'):
                     self.set_status(payload, AMBER)
-                elif payload.startswith('Reconnecting'):
-                    self.set_status(payload, AMBER, display=f'Connection Lost\n{payload}…')
+                elif payload.startswith('Reconnecting') or payload in (
+                        'Waiting for Game to Load', 'Waiting for Game to Start', 'Opening Item Selection'):
+                    self.set_status(payload, AMBER)
                 elif payload in ('Resuming results', 'Connection restored'):
                     self.set_status(payload.title(), GREEN)
                 else:
@@ -1940,11 +2074,8 @@ class DesktopWindow:
             elif kind == 'round':
                 number, row = payload
                 count = row['boxes']
-                quantity = 'Box: -' if count is None else f'{count} Box'
                 grades, self.latest_detail = box_display(count, row.get('box_types'))
-                self.latest_text.config(text=f'Round {number} · {quantity}')
-                self.latest_text.grid()
-                self.latest_time.config(text=f'Time: {format_duration(round_seconds(row))}')
+                self.show_round_header(number, count, format_duration(round_seconds(row)))
                 self.show_grades(self.latest_grades, grades)
                 self.show_rewards(self.latest_reward_widgets, row)
             elif kind == 'summary':
