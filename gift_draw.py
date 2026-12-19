@@ -103,7 +103,7 @@ def wait_for_screen(wait, find, description, activity='Gift Draw', *,
     raise RuntimeError(message)
 
 
-def draw_gifts(wait, main_screen, *, limit=None, on_status=None, dismiss_popup=None):
+def draw_gifts(wait, main_screen, *, limit=None, on_reward=None, dismiss_popup=None):
     wait_for_gift_screen = partial(wait_for_screen, wait, dismiss_popup=dismiss_popup)
 
     def tap(position):
@@ -158,9 +158,9 @@ def draw_gifts(wait, main_screen, *, limit=None, on_status=None, dismiss_popup=N
                                 'the gift selection screen', interval=GIFT_POLL_INTERVAL)
             confirm, draw_again = open_one_gift()
             opened += 1
-            print(f'🎁 Gift Opened')
-            if on_status:
-                on_status('Opening Gifts')
+            print(f'✅ Gift Opened: Total {opened}')
+            if on_reward:
+                on_reward()
             if (limit is not None and opened >= limit) or not draw_again:
                 print('✅ Gift Limit Reached' if draw_again else '✅ All Gifts Opened')
                 tap(confirm)

@@ -122,12 +122,30 @@ def promo_close_templates():
                  for size in (28, 32, 36))
 
 
+def loading_progress(screen):
+    """Return the yellow bar width in pixels, or None outside the title screen."""
+    if not isinstance(screen, np.ndarray) or screen.shape != (720, 1280, 3):
+        return None
+    if not detection.detect_templates(screen, ('RECONNECT_LOADING.png',), (500, 425, 785, 565)):
+        return None
+    bar = cv2.cvtColor(screen[642:650, 340:940], cv2.COLOR_BGR2HSV)
+    yellow = cv2.inRange(bar, (15, 100, 165), (40, 255, 255))
+    return int(np.count_nonzero(yellow.mean(axis=0) > 120))
+
+
 def promo_close_position(screen):
     """Find the gray X only when it sits inside a bright, framed modal corner."""
     if not isinstance(screen, np.ndarray) or screen.shape != (720, 1280, 3):
         return None
     gray = cv2.resize(cv2.cvtColor(screen, cv2.COLOR_BGR2GRAY), (695, 394),
                       interpolation=cv2.INTER_AREA)
+    # Some launch announcements lack the white frame. Require a close match
+    # at the announcement corner, away from the menu and purchase controls.
+    for icon in promo_close_templates():
+        result = cv2.matchTemplate(gray[8:65, 580:644], icon, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (px, py) = cv2.minMaxLoc(result)
+        if score >= 0.94:
+            return round((580 + px + icon.shape[1] / 2) * 1280 / 695), round((8 + py + icon.shape[0] / 2) * 720 / 394)
     left, top = 350, 0
     search = gray[top:108, left:680]
     for icon in promo_close_templates():

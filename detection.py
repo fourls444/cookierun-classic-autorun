@@ -134,6 +134,10 @@ def detect_stage(screen, stage_names=None, exclude=None):
             result = cv2.matchTemplate(search_area, template, cv2.TM_CCOEFF_NORMED)
             _, max_val, _, _ = cv2.minMaxLoc(result)
             if max_val >= MATCH_THRESHOLD:
+                # The dimmed Get! button behind this dialog still matches RELIC_COMPLETE.
+                if stage_name == 'ENTER_LEAGUE' and not detect_templates(
+                        screen, ('GIFT_CONFIRM.png',), (490, 400, 790, 520)):
+                    return None
                 return stage_name
     return None
 

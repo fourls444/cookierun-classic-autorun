@@ -52,26 +52,9 @@ ISSUE_TEXT = re.compile(r'⚠|❌|\b(error|failed|exception|timeout|timed out|wa
 LOG_TIME = re.compile(r'^\[?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]? ')
 SESSION_DATETIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 LOG_SYMBOL = re.compile(r'^\s*(?P<icon>[\u2300-\u23ff\u2600-\u27bf\U0001f000-\U0001faff\u2b00-\u2bff])\ufe0f?\s+')
-LOG_COLORS = {'INFO': '#a3c9fc', 'WAIT': AMBER, 'OK': GREEN, 'WARN': AMBER, 'ERROR': RED}
+LOG_COLORS = {'INFO': '#a3c9fc', 'WAIT': '#c9afff', 'OK': GREEN, 'WARN': AMBER, 'ERROR': RED}
 LOG_SCREENSHOT = re.compile(r'(?:[Ss]creenshot saved|[Ss]aved screenshot|Screenshot):\s*(.+\.png)$', re.I)
 LOG_LIMIT = 2000
-
-
-def fit_status_text(message, width, measure):
-    first, _, rest = message.partition('\n')
-    if measure(first) > width:
-        cut = bisect_right(range(len(first) + 1), width, key=lambda i: measure(first[:i])) - 1
-        # Prefer a word break, but still support long paths or other unbroken text.
-        cut = first.rfind(' ', 0, cut + 1) if ' ' in first[:cut + 1] else cut
-        rest = ' '.join(part for part in (first[cut:].lstrip(), rest) if part)
-        first = first[:cut].rstrip()
-
-    second, more, _ = rest.partition('\n')
-    if more or measure(second) > width:
-        cut = bisect_right(range(len(second) + 1), width,
-                           key=lambda i: measure(second[:i].rstrip() + '…')) - 1
-        second = second[:max(0, cut)].rstrip() + '…'
-    return f'{first}\n{second}' if second else first
 
 
 def round_seconds(row):
@@ -251,6 +234,9 @@ def open_log_screenshot(widget, event):
 
 
 SHORT_LOG_MESSAGES = {
+    'Item Selection Not Confirmed': 'Item Menu Unverified',
+    'Game Start Not Confirmed': 'Start Unverified',
+    'Game Recovery Failed Before Next Round Completed': 'Game Recovery Failed',
     'Friend leaderboard top search limit reached. Skipping heart sending': 'Friends List Start Not Found',
     'Heart sending time/scroll limit reached. Returning to the main loop': 'Heart Scan Limit Reached',
     'Send Hearts could not find the Friends tab. Check LDPlayer': 'Friends Tab Not Found',
@@ -379,8 +365,8 @@ SHORT_LOG_MESSAGES = {
 }
 
 SHORT_LOG_PATTERNS = tuple((re.compile(pattern), replacement) for pattern, replacement in (
-    (r'Reconnect screenshot saved: .*', 'Reconnect Screenshot Saved'),
-    (r'Mystery Box screenshot saved: .*', 'Mystery Box Screenshot Saved'),
+    (r'Reconnect screenshot saved: .*', 'Reconnect'),
+    (r'Mystery Box screenshot saved: .*', 'Mystery Box'),
     (r'Reconnect screenshot unavailable: .*', 'Screenshot Save Failed'),
     (r'Screen Capture Timed Out after (\d+(?:\.\d+)?)s .*', r'Screen Capture Timed Out: \1s'),
     (r'ADB Device Offline \(.*', 'ADB Offline'),
@@ -391,10 +377,10 @@ SHORT_LOG_PATTERNS = tuple((re.compile(pattern), replacement) for pattern, repla
     (r'Gift Draw could not find the (?:gift selection screen|bottom-right gift box)\..*', 'Gift Selection Not Found'),
     (r'Gift Draw could not find the gift result\..*', 'Gift Result Not Found'),
     (r'Gift Draw could not find the (?:Gift Draw close button or )?main menu\..*', 'Gift Draw Exit Not Found'),
-    (r'Player verification required\..* Screenshot: .*', 'Verification Required in LDPlayer'),
+    (r'Player verification required\..* Screenshot: .*', 'Verification Required'),
     (r'Send Hearts could not find the Friends tab\..*', 'Friends Tab Not Found'),
     (r'Send Hearts could not find the main menu\..*', 'Main Menu Not Found'),
-    (r'Connection lost\. Boost purchase interrupted\..*', 'Boost Purchase Interrupted: Connection Lost'),
+    (r'Connection lost\. Boost purchase interrupted\..*', 'Boost Interrupted: Connection Lost'),
     (r'Could not close .+ after \d+ attempts\. Screenshot: .*', 'Popup Still Open'),
     (r'(Coins|EXP): (Unreadable|Not Detected|Unstable Value)\.?', r'\1 \2'),
     (r'Box count: Result screen not detected during sampling\.?', 'Box Count Unknown: Result Screen Missing'),
@@ -445,7 +431,7 @@ SHORT_LOG_PATTERNS = tuple((re.compile(pattern), replacement) for pattern, repla
     (r'Heart sent\. Verified total: (\d[\d,]*)\.?', r'Heart Sent: Total \1'),
     (r'(Coins|EXP): (?:Value did not stabilize|Unstable Value)\.?', r'\1 Unstable'),
     (r'Box count recovered from the Mystery Box screen: (\d+)\.?', r'Box Count Recovered: \1'),
-    (r'Result screenshot saved: .*', 'Result Screenshot Saved'),
+    (r'Result screenshot saved: .*', 'Result'),
     (r'Gift Opened · (\d+/\d+)', r'Gift Opened: \1'),
     (r'Boost Selection Confirmed: (.+)', r'Boost Confirmed: \1'),
     (r'Retrying Desired Random Boost \(attempt (\d+(?:/\d+)?)\)\.\.\.', r'Retrying Boost Roll: \1'),
@@ -473,12 +459,16 @@ def shorten_log_message(message):
     body = LOG_SYMBOL.sub('', body, count=1)
     short = SHORT_LOG_MESSAGES.get(body.rstrip('.!…'))
     if short is None:
-        short = message.removeprefix('Warning: ').removeprefix('Error: ')
         for pattern, replacement in SHORT_LOG_PATTERNS:
             match = pattern.fullmatch(body)
             if match:
                 short = match.expand(replacement)
                 break
+        else:
+            snapshot = LOG_SCREENSHOT.search(body)
+            if snapshot:
+                body = body[:snapshot.start()].rstrip(' :.')
+            short = SHORT_LOG_MESSAGES.get(body, body)
     return re.sub(r'\bboxes\b', lambda match: 'Box' if match[0][0].isupper() else 'box',
                   short, flags=re.I)
 
@@ -524,6 +514,25 @@ def parse_log_line(message, timestamp=None):
     return timestamp, tag, message
 
 
+def show_in_activity(entry, previous):
+    _, tag, message = entry
+    if tag in ('WARN', 'ERROR') or LOG_SCREENSHOT.search(message):
+        return True
+    short = shorten_log_message(message)
+    if short in {'Starting', 'Requires 1280 × 720', 'Pressing Main Menu Play',
+                 'Pressing Play', 'Finishing Round', 'Relay', 'Round Started'}:
+        return False
+    if short.startswith(('Menu Wait:', 'Finding Boost:')):
+        return False
+    if previous:
+        last = shorten_log_message(previous[2])
+        if short == 'Reconnecting ADB' and last.startswith('Checking ADB:'):
+            return False
+        if short == last and short in {'Scanning Friend', 'Main Menu', 'Loading Game'}:
+            return False
+    return True
+
+
 def read_saved_log(contents):
     previous = None
     for line in contents.splitlines():
@@ -549,12 +558,11 @@ def insert_log_line(widget, timestamp, tag, message):
     widget.insert('end', f'[{tag}] ', (tag, 'entry'))
     snapshot = LOG_SCREENSHOT.search(message)
     short = shorten_log_message(message)
-    if snapshot and short == message.removeprefix('Error: ').removeprefix('Warning: '):
-        short = short[:snapshot.start() - (len(message) - len(short))].rstrip(' :.')
-    widget.insert('end', short, 'entry')
+    widget.insert('end', short.rstrip(), 'entry')
     if snapshot:
-        widget.insert('end', '  ', 'entry')
-        widget.insert('end', 'Open Screenshot', ('screenshot', 'entry', f'screenshot:{snapshot[1]}'))
+        if short.strip():
+            widget.insert('end', ' ', 'entry')
+        widget.insert('end', 'Screenshot', ('screenshot', 'entry', f'screenshot:{snapshot[1]}'))
     widget.insert('end', '\n', 'entry')
 
 
@@ -724,6 +732,13 @@ def run_session(options, stop, events):
         statistics = WindowStatistics(STATS_DIR)
         return statistics
 
+    utility_count = 0
+
+    def count_reward():
+        nonlocal utility_count
+        utility_count += 1
+        events.put(('utility_count', utility_count))
+
     def update_status(state):
         if (state == 'Purchase Item' and statistics is not None and
                 statistics.current is None and statistics.preparing is None):
@@ -751,7 +766,8 @@ def run_session(options, stop, events):
                 bot.save_options(bot.SETTINGS_PATH, options)
             with redirect_stdout(output):
                 outcome = bot.main(options, stop=stop, on_status=update_status,
-                                   statistics_factory=new_statistics, on_error=record_error)
+                                   statistics_factory=new_statistics, on_error=record_error,
+                                   on_reward=count_reward)
                 message = outcome or message
     except Exception as error:
         failed = True
@@ -759,6 +775,10 @@ def run_session(options, stop, events):
         output.emit(f'Error: {message}')
     finally:
         output.flush()
+        if not failed and options.get('run_mode') in ('hearts', 'gifts'):
+            label = 'Hearts Sent' if options['run_mode'] == 'hearts' else 'Gifts Opened'
+            prefix = 'Stopped By User · ' if stop.is_set() or message == 'Stopped by User' else ''
+            message = f'{prefix}{label}: {utility_count}'
         if not failed:
             output.emit(message)
         if output.archive is not None:
@@ -839,116 +859,6 @@ def configure_dialog_window(window, owner):
         window.transient(owner)
 
 
-class UtilityDialog:
-    def __init__(self, owner, mode):
-        self.mode = mode
-        self.close_when_stopped = False
-        self.window = window = tk.Toplevel(owner.root)
-        title = 'Send Hearts' if mode == 'hearts' else 'Open Gifts'
-        window.title(title)
-        configure_dialog_window(window, owner.root)
-        window.config(bg=PANEL, padx=16, pady=14)
-        window.protocol('WM_DELETE_WINDOW', owner.close_utility)
-        window.bind('<Escape>', lambda _event: owner.close_utility())
-        self.root = owner.root
-        self.map_binding = self.root.bind('<Map>', self.restore, add='+')
-        window.bind('<Destroy>', self.forget, add='+')
-        window.bind('<Unmap>', self.minimize, add='+')
-        header = tk.Frame(window, bg=PANEL)
-        header.pack(fill='x')
-        owner.label(header, title, 14, bold=True).pack(side='left')
-        description = ('Send hearts down the Friends list\nuntil none remain or you press Stop.'
-                       if mode == 'hearts' else
-                       'Open gifts while draws are available.\nPress Stop to finish early.')
-        tk.Label(window, text=description, bg=PANEL, fg=MUTED, font=('Segoe UI', 10),
-                 wraplength=340, justify='left').pack(anchor='w', pady=(4, 16))
-
-        self.gift_limit = None
-        self.progress_count = None
-
-        self.status_font = owner.status_font
-        self.status_label = tk.Label(window, text='Ready', bg=PANEL, fg=MUTED,
-                                     font=self.status_font, justify='left',
-                                     anchor='nw', height=2, wraplength=340)
-        self.status_label.pack(fill='both', expand=True, pady=(0, 8))
-        self.full_status = 'Ready'
-        add_tooltip(self.status_label, lambda: self.full_status
-                    if self.status_label.cget('text') != self.full_status else '')
-        controls = tk.Frame(window, bg=PANEL)
-        controls.pack(fill='x')
-        self.start_button, self.stop_button = create_run_buttons(
-            controls, owner.start_utility, owner.stop)
-        controls.columnconfigure((0, 2), weight=1, uniform='utility-actions')
-        controls.columnconfigure(1, minsize=8)
-        self.start_button.grid(row=0, column=0, sticky='e')
-        self.stop_button.grid(row=0, column=2, sticky='w')
-        self.set_controls(running=False)
-
-        window.update_idletasks()
-        width, height = max(370, window.winfo_reqwidth()), window.winfo_reqheight()
-        x = owner.root.winfo_rootx() + (owner.root.winfo_width() - width) // 2
-        y = owner.root.winfo_rooty() + (owner.root.winfo_height() - height) // 2
-        window.geometry(f'{width}x{height}+{max(0, x)}+{max(0, y)}')
-        window.minsize(width, height)
-        window.wait_visibility()
-        if os.name == 'nt':
-            # Tk's transient flag removes the title-bar minimize button and blocks
-            # iconifying the dialog, so link the native owner window instead.
-            keep_above_main(window, owner.root)
-        window.grab_set()
-        (self.gift_limit or self.start_button).focus_set()
-
-    def minimize(self, event=None):
-        """Send the app to the taskbar when the title bar is minimized."""
-        if event is not None and event.widget is not self.window:
-            return
-        if not self.window.winfo_exists() or self.window.state() != 'iconic':
-            return
-        try:
-            self.window.grab_release()
-        except tk.TclError:
-            pass
-        self.window.withdraw()
-        self.root.iconify()
-
-    def restore(self, event=None):
-        """Bring the dialog back, with its grab, when the app is restored."""
-        if event is not None and event.widget is not self.root:
-            return
-        if not self.window.winfo_exists():
-            return
-        if self.window.state() == 'withdrawn':
-            self.window.deiconify()
-        self.window.lift()
-        try:
-            self.window.grab_set()
-        except tk.TclError:
-            pass
-
-    def forget(self, event):
-        if event.widget is not self.window:
-            return
-        try:
-            self.root.unbind('<Map>', self.map_binding)
-        except tk.TclError:
-            pass
-
-    def set_status(self, message, display, color):
-        self.full_status = message
-        text = fit_status_text(display, 340, self.status_font.measure)
-        self.status_label.config(text=text, fg=color)
-
-    def show_progress(self, count, total=None):
-        if self.progress_count is not None:
-            self.progress_count.config(text=f'{count} / {total}' if total is not None else str(count))
-
-    def set_controls(self, *, running, stopping=False):
-        enable_run_buttons(self.start_button, self.stop_button,
-                           start_enabled=not running, stop_enabled=running and not stopping)
-        if self.gift_limit is not None:
-            self.gift_limit.config(state='disabled' if running else 'normal')
-
-
 def format_size(size):
     value = float(size)
     for unit in ('B', 'KB', 'MB'):
@@ -1001,6 +911,7 @@ class DesktopWindow:
         self.root = root
         self.events = queue.Queue()
         self.log_entries = deque(maxlen=LOG_LIMIT)
+        self.visible_entries = deque(maxlen=LOG_LIMIT)
         self.stop_signal = threading.Event()
         self.worker = None
         self.closing = False
@@ -1011,7 +922,8 @@ class DesktopWindow:
         self.logs_window = None
         self.storage_window = None
         self.help_window = None
-        self.utility = None
+        self.active_mode = None
+        self.utility_total = 0
         box_icons = {key: tk.PhotoImage(file=ROOT / 'ui_assets' / f'{key}.png')
                      for key in BOX_ORDER}
         self.images = {key: image.subsample(3, 3) for key, image in box_icons.items()}
@@ -1069,11 +981,11 @@ class DesktopWindow:
 
         self.utility_icons = {mode: button_icon(root, mode) for mode in ('hearts', 'gifts')}
         hearts_button = self.small_button(
-            title_group, 'Send Hearts', lambda: self.show_utility('hearts'),
+            title_group, 'Send Hearts', lambda: self.start_utility('hearts'),
             icon=self.utility_icons['hearts'])
         hearts_button.pack(side='left', padx=(0, 6))
         gifts_button = self.small_button(
-            title_group, 'Open Gifts', lambda: self.show_utility('gifts'),
+            title_group, 'Open Gifts', lambda: self.start_utility('gifts'),
             icon=self.utility_icons['gifts'])
         gifts_button.pack(side='left')
 
@@ -1185,7 +1097,8 @@ class DesktopWindow:
         self.summary_note.grid(row=6, columnspan=2, sticky='w')
         self.summary_note.grid_remove()
 
-        self.inputs.extend((hearts_button, gifts_button))
+        self.quick_buttons = {'hearts': hearts_button, 'gifts': gifts_button}
+        self.inputs.extend(self.quick_buttons.values())
 
         activity = tk.Frame(root, bg=PANEL, padx=UI_PADDING, pady=UI_PADDING,
                             highlightbackground=BORDER, highlightthickness=1)
@@ -1306,7 +1219,7 @@ class DesktopWindow:
                 'Press Stop at any time, or set Round Limit to finish at the main menu after that many completed rounds. The header shows your progress when a limit is set. 0 means unlimited.',
             )),
             ('Saved settings', (
-                'Open Send Hearts or Open Gifts in the top bar. Each has its own Start and Stop controls and returns to the main menu when finished.',
+                'Send Hearts and Open Gifts start immediately. Use Stop to end either task. You can minimize the app while it runs.',
                 'Open Gifts uses earned gifts until none remain or you press Stop.',
                 'Fast Start: Buys the boost and taps its opening prompt.',
                 'Cookie Relay: Buys Relay and uses it when the relay prompt appears.',
@@ -1921,8 +1834,11 @@ class DesktopWindow:
         if not message.strip():
             return
         entry = parse_log_line(message, timestamp.strftime(SESSION_DATETIME_FORMAT))
-        expired = self.log_entries[0] if len(self.log_entries) == LOG_LIMIT else None
         self.log_entries.append(entry)
+        if not show_in_activity(entry, self.visible_entries[-1] if self.visible_entries else None):
+            return
+        expired = self.visible_entries[0] if len(self.visible_entries) == LOG_LIMIT else None
+        self.visible_entries.append(entry)
         follow = self.log.yview()[1] >= 0.999
         self.log.config(state='normal')
         insert_log_line(self.log, *entry)
@@ -1948,13 +1864,12 @@ class DesktopWindow:
                 text = text[:max(0, cutoff)].rstrip() + '…'
             self.status_label.config(text=text)
 
-    def set_status(self, message, color=MUTED, display=None):
+    def set_status(self, message, color=MUTED, display=None, *, failed=False):
         self.status.set(message)
-        self.status_text = message if display is None else display
+        detail = message if display is None else display
+        self.status_text = detail.partition('\n')[0] if failed else detail
         self.status_label.config(fg=color)
         self.refresh_status_text()
-        if self.utility is not None:
-            self.utility.set_status(message, self.status_text, color)
 
     def show_progress(self, completed):
         target = self.target_rounds
@@ -1964,32 +1879,16 @@ class DesktopWindow:
         else:
             self.progress_label.grid_remove()
 
-    def show_utility(self, mode):
-        if self.utility is not None:
-            self.utility.window.lift()
-        elif self.worker is None:
-            self.utility = UtilityDialog(self, mode)
-
-    def close_utility(self):
-        if self.utility is None:
-            return
+    def start_utility(self, mode):
         if self.worker is not None:
-            self.utility.close_when_stopped = True
-            self.stop()
             return
-        self.utility.window.destroy()
-        self.utility = None
-
-    def start_utility(self):
-        if self.worker is not None or self.utility is None:
-            return
-        mode = self.utility.mode
+        self.progress_label.grid_remove()
         options = {'run_mode': mode, 'detect_relic': False,
                    'keep_success_screenshots': self.keep_success.get()}
         self.start_session(options)
 
     def start(self):
-        if self.worker is not None or self.utility is not None:
+        if self.worker is not None:
             return
         value = self.round_limit.get().strip()
         try:
@@ -2022,9 +1921,12 @@ class DesktopWindow:
         self.start_session(options)
 
     def start_session(self, options):
-        self.set_run_controls(start_enabled=False, stop_enabled=self.utility is None)
-        if self.utility is not None:
-            self.utility.set_controls(running=True)
+        self.active_mode = options.get('run_mode', 'auto')
+        self.utility_total = 0
+        self.set_run_controls(start_enabled=False, stop_enabled=True)
+        if self.active_mode in self.quick_buttons:
+            color = '#783954' if self.active_mode == 'hearts' else '#75531f'
+            self.quick_buttons[self.active_mode].config(bg=color, disabledforeground=INK)
         self.boost.config(state='disabled')
         for control in self.inputs:
             control.config(state='disabled')
@@ -2038,8 +1940,6 @@ class DesktopWindow:
             return
         self.stop_signal.set()
         self.set_run_controls(start_enabled=False, stop_enabled=False)
-        if self.utility is not None:
-            self.utility.set_controls(running=True, stopping=True)
         self.set_status('Stopping…', AMBER)
         self.append_log(datetime.now(), 'Stop requested.')
 
@@ -2052,16 +1952,14 @@ class DesktopWindow:
             if kind == 'log':
                 self.append_log(*payload)
             elif kind == 'status':
-                if self.utility is not None and payload in ('Opening Gifts', 'Sending Hearts'):
-                    self.utility.set_status(f'{payload}…', f'{payload}…', GREEN)
-                elif self.stop_signal.is_set():
+                if self.stop_signal.is_set():
                     continue
                 elif payload in ('กรุณา Login', 'Waiting for Main Menu', 'Waiting for next round'):
                     label = {'กรุณา Login': 'Please Login', 'Waiting for Main Menu': 'Waiting Main Menu',
                              'Waiting for next round': 'Waiting Next Round'}[payload]
                     self.set_status(label, AMBER)
                 elif payload in ('Sending Hearts', 'Opening Gifts'):
-                    self.set_status(payload, AMBER)
+                    self.set_status(payload, GREEN)
                 elif payload.startswith('Reconnecting') or payload in (
                         'Waiting for Game to Load', 'Waiting for Game to Start', 'Opening Item Selection'):
                     self.set_status(payload, AMBER)
@@ -2069,6 +1967,11 @@ class DesktopWindow:
                     self.set_status(payload.title(), GREEN)
                 else:
                     self.set_status(f'LDPlayer Connected: {payload}', GREEN)
+            elif kind == 'utility_count':
+                self.utility_total = payload
+                if not self.stop_signal.is_set():
+                    label = 'Sending Hearts · {} Sent' if self.active_mode == 'hearts' else 'Opening Gifts · {} Opened'
+                    self.set_status(label.format(payload), GREEN)
             elif kind == 'progress':
                 self.show_progress(payload)
             elif kind == 'round':
@@ -2096,13 +1999,16 @@ class DesktopWindow:
                     message = 'Stopped By User'
                 elif message.startswith('Stopped · Round limit reached'):
                     message = shorten_log_message(message)
-                self.set_status(message, RED if failed else MUTED, display=display)
+                if failed and not display:
+                    display = shorten_log_message(message)
+                if failed and self.active_mode in self.quick_buttons and self.utility_total:
+                    unit = 'Sent' if self.active_mode == 'hearts' else 'Opened'
+                    display = f'{display.splitlines()[0]} · {self.utility_total} {unit}'
+                self.set_status(message, RED if failed else MUTED, display=display, failed=failed)
                 self.set_run_controls(start_enabled=True, stop_enabled=False)
-                if self.utility is not None:
-                    if self.utility.close_when_stopped:
-                        self.close_utility()
-                    else:
-                        self.utility.set_controls(running=False)
+                if self.active_mode in self.quick_buttons:
+                    self.quick_buttons[self.active_mode].config(bg=FIELD)
+                self.active_mode = None
                 self.boost.config(state='readonly')
                 for control in self.inputs:
                     control.config(state='normal')

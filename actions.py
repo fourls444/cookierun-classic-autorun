@@ -140,8 +140,15 @@ def selected_boosts(screen):
     return selected
 
 
+class BoostDisconnected(RuntimeError):
+    def __init__(self, submitted):
+        super().__init__('Connection lost. Boost purchase interrupted. Check LDPlayer.')
+        self.submitted = submitted
+
+
 def purchase_desired_random_boost(desired_template, desired_name, *, wait=time.sleep, timeout=30,
-                                  dismiss_popup=None, boost_choices=()):
+                                  dismiss_popup=None, boost_choices=(), verify_only=False):
+    submitted = verify_only
     if desired_name not in BOOST_SELECTION_POSITIONS:
         raise ValueError(f'Unknown desired boost: {desired_name}')
 
@@ -161,11 +168,21 @@ def purchase_desired_random_boost(desired_template, desired_name, *, wait=time.s
             if stage == 'ANTI_BOT':
                 raise verification_required(screen)
             if stage == 'CONNECTION_LOST':
-                raise RuntimeError('Connection lost. Boost purchase interrupted. Check LDPlayer.')
+                raise BoostDisconnected(submitted)
             if dismiss_popup is None or not dismiss_popup(screen):
                 return screen
             wait(0.6)
             screen = device_capture_screen()
+
+    if verify_only:
+        # Multi-Buy may have charged coins before the disconnect.
+        for _ in range(8):
+            screen = capture_boost_screen()
+            if detect_templates(screen, desired_template, RANDOM_BOOST_REGION):
+                print(f'✅ Desired Boost detected: {desired_name}!')
+                return
+            wait(0.5)
+        raise boost_error('Boost Unverified After Reconnect.', screen, 'boost-unverified')
 
     screen = capture_boost_screen()
     selection = selected_boosts(screen)
@@ -223,6 +240,7 @@ def purchase_desired_random_boost(desired_template, desired_name, *, wait=time.s
 
     print(f'✅ Boost Confirmed: {desired_name}')
     device_tap(*MULTI_BUY_BUTTON)
+    submitted = True
     deadline = time.monotonic() + timeout
     print(f"🔍 Waiting for desired boost to be detected: {desired_name}...")
     while time.monotonic() < deadline:

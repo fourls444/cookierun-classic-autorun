@@ -1,4 +1,6 @@
 """Find LDPlayer instances that ADB can reach, including LDMultiplayer clones."""
+import ctypes
+from ctypes import wintypes
 import re
 import subprocess
 import time
@@ -33,7 +35,8 @@ def instance_label(port):
 def _run(arguments):
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     return subprocess.run(arguments, capture_output=True, text=True, errors="replace",
-                          timeout=ADB_TIMEOUT, creationflags=flags)
+                          timeout=20 if arguments[0] == 'powershell.exe' else ADB_TIMEOUT,
+                          creationflags=flags)
 
 
 def connected_ports(ports):
@@ -74,8 +77,43 @@ def instance_pid(console, index):
     raise RuntimeError('LDPlayer Instance Not Found')
 
 
+def installed_consoles():
+    """Find machine-installed LDPlayer copies even after dnplayer exits."""
+    if not hasattr(ctypes, 'windll'):
+        return
+    import winreg
+    key = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+    for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ | view) as root:
+                for n in range(winreg.QueryInfoKey(root)[0]):
+                    name = winreg.EnumKey(root, n)
+                    if not name.lower().startswith('ldplayer'):
+                        continue
+                    try:
+                        with winreg.OpenKey(root, name) as app:
+                            icon = winreg.QueryValueEx(app, 'DisplayIcon')[0]
+                    except OSError:
+                        continue
+                    exe = Path(icon.split(',')[0].strip('"'))
+                    if exe.is_absolute() and exe.name.lower() == 'dnplayer.exe' and exe.is_file():
+                        yield exe.with_name('ldconsole.exe')
+        except OSError:
+            continue
+
+
+def last_adb_port(console, index):
+    log = console.parent / 'vms' / f'leidian{index}' / 'Logs' / 'VBox.log'
+    try:
+        ports = re.findall(r'Set redirect TCP [^ ]+:(\d+) -> [^ ]+:5555\b',
+                           log.read_text(errors='replace'))
+    except OSError:
+        return None
+    return int(ports[-1]) if ports else None
+
+
 def find_instance(port):
-    """Verify the selected local ADB port against the running LDPlayer VM."""
+    """Verify a running PID or a stopped VM's last recorded local ADB port."""
     index = instance_index(port)
     if index is None or DEVICE_IP not in ('127.0.0.1', 'localhost'):
         raise RuntimeError('Unknown LDPlayer Port')
@@ -88,18 +126,70 @@ def find_instance(port):
         if not path or not pid.isdigit():
             continue
         console = Path(path).with_name('ldconsole.exe')
-        if not console.is_file() or instance_pid(console, index) != int(pid):
+        if not console.is_file():
             continue
-        log = console.parent / 'vms' / f'leidian{index}' / 'Logs' / 'VBox.log'
-        if log.is_file():
-            ports = re.findall(r'Set redirect TCP [^ ]+:(\d+) -> [^ ]+:5555\b',
-                               log.read_text(errors='replace'))
-            if ports and int(ports[-1]) != port:
+        try:
+            if instance_pid(console, index) != int(pid):
                 continue
+        except RuntimeError:
+            continue
+        if last_adb_port(console, index) not in (None, port):
+            continue
         matches.append((console, index))
+    if not matches:
+        for console in set(installed_consoles()):
+            if not console.is_file() or last_adb_port(console, index) != port:
+                continue
+            try:
+                if instance_pid(console, index) <= 0:
+                    matches.append((console, index))
+            except RuntimeError:
+                continue
     if len(matches) != 1:
         raise RuntimeError('LDPlayer Instance Unconfirmed')
     return matches[0]
+
+
+def resize_player(console, index, wait, width=640, height=360):
+    """Resize the game viewport only. Leave placement and Android resolution alone."""
+    if not hasattr(ctypes, 'windll'):
+        return False
+    user = ctypes.windll.user32
+    previous = user.SetThreadDpiAwarenessContext(-4)
+    try:
+        for attempt in range(4):
+            if attempt:
+                wait(0.5)
+            rows = _run([str(console), 'list2']).stdout.splitlines()
+            fields = next((line.split(',') for line in rows if line.startswith(f'{index},')), [])
+            if len(fields) < 7:
+                continue
+            hwnd, view = (wintypes.HWND(int(value)) for value in fields[2:4])
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value or pid.value != int(fields[5]) or not user.IsChild(hwnd, view):
+                continue
+            if user.IsIconic(hwnd) or user.IsZoomed(hwnd):
+                return False
+            outer, inner = wintypes.RECT(), wintypes.RECT()
+            if not (user.GetWindowRect(hwnd, ctypes.byref(outer))
+                    and user.GetWindowRect(view, ctypes.byref(inner))):
+                continue
+            dx = width - (inner.right - inner.left)
+            dy = height - (inner.bottom - inner.top)
+            if abs(dx) <= 1 and abs(dy) <= 1:
+                return True
+            if attempt == 3:
+                break
+            # SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+            user.SetWindowPos(hwnd, None, 0, 0, outer.right - outer.left + dx,
+                              outer.bottom - outer.top + dy, 0x4016)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    finally:
+        if previous:
+            user.SetThreadDpiAwarenessContext(previous)
+    return False
 
 
 def restart_instance(console, index, wait):
